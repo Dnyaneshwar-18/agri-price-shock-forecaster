@@ -135,6 +135,8 @@ class FoldPreprocessor:
 
     def fit(self, x_train: pd.DataFrame) -> FoldPreprocessor:
         """Learn clipping thresholds and imputation medians exclusively from x_train."""
+        if x_train.columns.has_duplicates:
+            raise ValueError("x_train contains duplicate column names.")
         self.feature_names_ = tuple(x_train.columns)
         self.medians_ = {}
         self.clip_bounds_ = {}
