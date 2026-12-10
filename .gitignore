@@ -1,0 +1,50 @@
+# ==============================================================================
+# STRICT SECURITY & PRIVACY BOUNDARY
+# Never commit proprietary trading logic, external signals cache, or credentials
+# ==============================================================================
+private/
+/private/**
+.env
+.env.*
+!.env.example
+
+# ==============================================================================
+# PYTHON & ENVIRONMENT ARTIFACTS
+# ==============================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.Python
+.venv/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# ==============================================================================
+# DATA, CHECKPOINTS & LARGE LOCAL ARTIFACTS
+# Keep repo lightweight; public Streamlit app uses curated artifacts/snapshots
+# ==============================================================================
+v1_public/data/raw/*.csv
+v1_public/data/raw/*.xlsx
+v1_public/data/raw/*.xls
+v1_public/data/processed/*.parquet
+v1_public/data/processed/*.csv
+*.db
+*.sqlite
+*.sql.bak
+*.dump
+*.ckpt
+
+# ==============================================================================
+# OS / IDE NOISE
+# ==============================================================================
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.log
+

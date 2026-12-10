@@ -1,0 +1,7 @@
+# Local development, CI testing, linting, and PostgreSQL integration dependencies
+-r v1_public/requirements.txt
+pytest>=8.3.0
+ruff>=0.6.0
+psycopg2-binary>=2.9.9
+sqlalchemy>=2.0.35
+
