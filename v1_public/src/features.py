@@ -39,6 +39,9 @@ FEATURE_COLUMNS: tuple[str, ...] = (
     "day_of_week",
     "doy_sin",
     "doy_cos",
+    "seasonal_prior_ret_2y",
+    "seasonal_prior_ret_3y",
+    "seasonal_arrival_ratio",
 )
 
 TARGET_COLUMNS: tuple[str, ...] = (
@@ -122,6 +125,26 @@ def _build_group_features(grp: pd.DataFrame, horizons: tuple[int, ...]) -> pd.Da
     angle = 2.0 * np.pi * doy / 365.25
     g["doy_sin"] = np.sin(angle)
     g["doy_cos"] = np.cos(angle)
+
+    # Causal multi-year seasonal trend priors (14d forward return from k=1,2,3 years ago; <= t - 350)
+    settled_all = modal.ffill()
+    seasonal_ret_by_year: list[pd.Series] = []
+    for k in (1, 2, 3):
+        lag_days = 364 * k
+        r_k = _safe_log_ratio(settled_all.shift(lag_days - 14), settled_all.shift(lag_days + 1))
+        seasonal_ret_by_year.append(r_k.rolling(7, min_periods=1).mean())
+
+    g["seasonal_prior_ret_2y"] = pd.concat(seasonal_ret_by_year[:2], axis=1).mean(axis=1)
+    g["seasonal_prior_ret_3y"] = pd.concat(seasonal_ret_by_year, axis=1).mean(axis=1)
+
+    # Causal current-year vs multi-year same-calendar-window arrival ratio (<= t - 1)
+    curr_arr_14d = shifted_arr.rolling(14, min_periods=3).mean()
+    prior_arr_mean = pd.concat([curr_arr_14d.shift(364 * k) for k in (1, 2, 3)], axis=1).mean(axis=1)
+    g["seasonal_arrival_ratio"] = np.where(
+        prior_arr_mean > 0,
+        curr_arr_14d / prior_arr_mean,
+        np.nan,
+    )
 
     # Forward targets (kept strictly NaN when t + H is a closed market day)
     for h in horizons:

@@ -98,6 +98,35 @@ class TestCalendarAndFeatures(unittest.TestCase):
         reconstructed = implied_price_from_log_return(meta_df["anchor_modal_kg"], y_series)
         np.testing.assert_allclose(reconstructed.to_numpy(), meta_df["target_modal_kg_7d"].to_numpy())
 
+    def test_seasonal_arrival_ratio_reflects_supply_surge_and_deficit(self) -> None:
+        dates = pd.date_range("2024-01-01", periods=780, freq="D")
+        rows: list[dict] = []
+        for dt in dates:
+            if dt.day_of_week == 6:
+                continue
+            arr = 100.0
+            # Double arrivals in late Jan 2026 (surge), halve in mid Feb 2026 (deficit)
+            if pd.Timestamp("2026-01-10") <= dt <= pd.Timestamp("2026-01-25"):
+                arr = 200.0
+            elif pd.Timestamp("2026-02-01") <= dt <= pd.Timestamp("2026-02-18"):
+                arr = 50.0
+            rows.append(
+                {
+                    "trade_date": dt,
+                    "commodity_name": "Turmeric",
+                    "mandi_name": "Sangli",
+                    "min_price_kg": 135.0,
+                    "modal_price_kg": 140.0,
+                    "max_price_kg": 145.0,
+                    "arrival_tonnes": arr,
+                    "market_open_flag": 1,
+                    "source_mode": "agmarknet_csv",
+                }
+            )
+        feat = build_features(align_daily_calendar(pd.DataFrame(rows)), horizons=(7, 14)).set_index("trade_date")
+        self.assertGreater(float(feat.loc[pd.Timestamp("2026-01-26"), "seasonal_arrival_ratio"]), 1.5)
+        self.assertLess(float(feat.loc[pd.Timestamp("2026-02-18"), "seasonal_arrival_ratio"]), 0.7)
+
 
 if __name__ == "__main__":
     unittest.main()

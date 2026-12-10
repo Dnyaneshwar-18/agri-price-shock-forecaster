@@ -38,6 +38,9 @@ FEATURE_LABELS: dict[str, str] = {
     "day_of_week": "Day of week",
     "doy_sin": "Annual harvest/lean seasonality (sin)",
     "doy_cos": "Annual harvest/lean seasonality (cos)",
+    "seasonal_prior_ret_2y": "Historical 2-year seasonal price trend (same calendar window)",
+    "seasonal_prior_ret_3y": "Historical 3-year seasonal price trend (same calendar window)",
+    "seasonal_arrival_ratio": "Current 14d mandi arrivals vs multi-year seasonal norm",
 }
 
 

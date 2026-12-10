@@ -24,8 +24,8 @@ from v1_public.src.splits import (
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
-def _build_synthetic_multi_mandi_clean_df(days: int = 240) -> pd.DataFrame:
-    dates = pd.date_range("2025-06-01", periods=days, freq="D")
+def _build_synthetic_multi_mandi_clean_df(days: int = 240, start_date: str = "2025-06-01") -> pd.DataFrame:
+    dates = pd.date_range(start_date, periods=days, freq="D")
     rows: list[dict] = []
     for dt in dates:
         if dt.day_of_week == 6:
@@ -51,10 +51,12 @@ def _build_synthetic_multi_mandi_clean_df(days: int = 240) -> pd.DataFrame:
 class TestNoLeakage(unittest.TestCase):
     def test_feature_and_target_columns_are_disjoint(self) -> None:
         self.assertEqual(set(FEATURE_COLUMNS).intersection(TARGET_COLUMNS), set())
+        self.assertLessEqual(len(FEATURE_COLUMNS), 30, "Parsimony ceiling exceeded (> 30 features)")
 
     def test_future_perturbation_cannot_alter_production_features(self) -> None:
-        base_clean = _build_synthetic_multi_mandi_clean_df(days=90)
-        cutoff = pd.Timestamp("2025-07-20")
+        # 1,180 days (~3.2 years) ensures 2y/3y seasonal priors & arrival ratio are populated
+        base_clean = _build_synthetic_multi_mandi_clean_df(days=1180, start_date="2023-01-01")
+        cutoff = pd.Timestamp("2026-02-15")
 
         perturbed_clean = base_clean.copy()
         future_mask = perturbed_clean["trade_date"] >= cutoff
@@ -64,11 +66,24 @@ class TestNoLeakage(unittest.TestCase):
         feat_base = build_features(align_daily_calendar(base_clean), horizons=(7, 14))
         feat_pert = build_features(align_daily_calendar(perturbed_clean), horizons=(7, 14))
 
-        # At trade_date <= cutoff, NO feature (including Vashi spread) may read prices >= cutoff
+        # Verify seasonal priors are actually populated at cutoff in 3+ year history
+        sangli_at_cutoff = feat_base[
+            (feat_base["mandi_name"] == "Sangli") & (feat_base["trade_date"] == cutoff)
+        ].iloc[0]
+        for col in ("seasonal_prior_ret_2y", "seasonal_prior_ret_3y", "seasonal_arrival_ratio"):
+            self.assertTrue(pd.notna(sangli_at_cutoff[col]), f"Expected finite {col} on 3.2y history")
+
+        # At trade_date <= cutoff, NO feature (including Vashi spread & seasonal priors) may read >= cutoff
         cols = list(FEATURE_COLUMNS)
         past_base = feat_base.loc[feat_base["trade_date"] <= cutoff, cols].reset_index(drop=True)
         past_pert = feat_pert.loc[feat_pert["trade_date"] <= cutoff, cols].reset_index(drop=True)
         pd.testing.assert_frame_equal(past_base, past_pert)
+
+    def test_short_history_seasonal_features_fallback_to_nan_cleanly(self) -> None:
+        short_clean = _build_synthetic_multi_mandi_clean_df(days=90, start_date="2026-01-01")
+        feat_short = build_features(align_daily_calendar(short_clean), horizons=(7, 14))
+        for col in ("seasonal_prior_ret_2y", "seasonal_prior_ret_3y", "seasonal_arrival_ratio"):
+            self.assertTrue(feat_short[col].isna().all())
 
     def test_chronological_splits_and_horizon_embargo(self) -> None:
         featured = build_features(align_daily_calendar(_build_synthetic_multi_mandi_clean_df(days=240)), horizons=(7, 14))
