@@ -1,4 +1,4 @@
-"""Anti-data-leakage tests enforcing causal .shift(1) features and SQL window guards."""
+"""Anti-data-leakage tests enforcing causal features, split embargoes, and SQL window guards."""
 
 from __future__ import annotations
 
@@ -8,44 +8,118 @@ from pathlib import Path
 
 import pandas as pd
 
+from v1_public.src.calendar_align import align_daily_calendar
+from v1_public.src.features import (
+    FEATURE_COLUMNS,
+    TARGET_COLUMNS,
+    build_features,
+    get_feature_target_frames,
+)
+from v1_public.src.splits import (
+    FoldPreprocessor,
+    iter_purged_walk_forward_folds,
+    make_chronological_splits,
+)
+
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 
-def build_causal_reference_features(df: pd.DataFrame) -> pd.DataFrame:
-    """Reference causal lag & rolling transformation using strict .shift(1)."""
-    out = df.sort_values(["commodity_name", "mandi_name", "trade_date"]).copy()
-    grp = out.groupby(["commodity_name", "mandi_name"], sort=False)
-    out["modal_lag_1d"] = grp["modal_price_kg"].shift(1)
-    out["modal_roll_mean_7d"] = grp["modal_price_kg"].transform(
-        lambda s: s.shift(1).rolling(7, min_periods=1).mean()
-    )
-    return out
+def _build_synthetic_multi_mandi_clean_df(days: int = 240) -> pd.DataFrame:
+    dates = pd.date_range("2025-06-01", periods=days, freq="D")
+    rows: list[dict] = []
+    for dt in dates:
+        if dt.day_of_week == 6:
+            continue
+        step = (dt - dates[0]).days
+        for mandi, base_p in (("Sangli", 135.0), ("Vashi APMC", 150.0)):
+            rows.append(
+                {
+                    "trade_date": dt,
+                    "commodity_name": "Turmeric",
+                    "mandi_name": mandi,
+                    "min_price_kg": base_p + 0.1 * step - 5.0,
+                    "modal_price_kg": base_p + 0.1 * step,
+                    "max_price_kg": base_p + 0.1 * step + 5.0,
+                    "arrival_tonnes": 80.0 + (step % 11) * 5.0,
+                    "market_open_flag": 1,
+                    "source_mode": "agmarknet_csv",
+                }
+            )
+    return pd.DataFrame(rows)
 
 
 class TestNoLeakage(unittest.TestCase):
-    def test_future_perturbation_cannot_alter_past_features(self) -> None:
-        dates = pd.date_range("2026-01-01", periods=20, freq="D")
-        base = pd.DataFrame(
-            {
-                "trade_date": dates,
-                "commodity_name": "Turmeric",
-                "mandi_name": "Sangli",
-                "modal_price_kg": [140.0 + i * 0.5 for i in range(20)],
-            }
-        )
-        cutoff = pd.Timestamp("2026-01-12")
-        perturbed = base.copy()
-        perturbed.loc[perturbed["trade_date"] >= cutoff, "modal_price_kg"] *= 10.0
+    def test_feature_and_target_columns_are_disjoint(self) -> None:
+        self.assertEqual(set(FEATURE_COLUMNS).intersection(TARGET_COLUMNS), set())
 
-        feat_base = build_causal_reference_features(base)
-        feat_pert = build_causal_reference_features(perturbed)
+    def test_future_perturbation_cannot_alter_production_features(self) -> None:
+        base_clean = _build_synthetic_multi_mandi_clean_df(days=90)
+        cutoff = pd.Timestamp("2025-07-20")
 
-        # Notice: at trade_date == cutoff, causal features ONLY look at < cutoff,
-        # so rows <= cutoff must also be identical when prices >= cutoff change!
-        check_cols = ["modal_lag_1d", "modal_roll_mean_7d"]
-        past_base = feat_base.loc[feat_base["trade_date"] <= cutoff, check_cols].reset_index(drop=True)
-        past_pert = feat_pert.loc[feat_pert["trade_date"] <= cutoff, check_cols].reset_index(drop=True)
+        perturbed_clean = base_clean.copy()
+        future_mask = perturbed_clean["trade_date"] >= cutoff
+        for col in ("min_price_kg", "modal_price_kg", "max_price_kg", "arrival_tonnes"):
+            perturbed_clean.loc[future_mask, col] *= 10.0
+
+        feat_base = build_features(align_daily_calendar(base_clean), horizons=(7, 14))
+        feat_pert = build_features(align_daily_calendar(perturbed_clean), horizons=(7, 14))
+
+        # At trade_date <= cutoff, NO feature (including Vashi spread) may read prices >= cutoff
+        cols = list(FEATURE_COLUMNS)
+        past_base = feat_base.loc[feat_base["trade_date"] <= cutoff, cols].reset_index(drop=True)
+        past_pert = feat_pert.loc[feat_pert["trade_date"] <= cutoff, cols].reset_index(drop=True)
         pd.testing.assert_frame_equal(past_base, past_pert)
+
+    def test_chronological_splits_and_horizon_embargo(self) -> None:
+        featured = build_features(align_daily_calendar(_build_synthetic_multi_mandi_clean_df(days=240)), horizons=(7, 14))
+        x_df, _, meta_df = get_feature_target_frames(featured, horizon_days=14)
+        modeling_df = pd.concat([meta_df.reset_index(drop=True), x_df.reset_index(drop=True)], axis=1)
+
+        val_start = pd.Timestamp("2025-11-01")
+        test_start = pd.Timestamp("2025-12-20")
+        splits = make_chronological_splits(
+            modeling_df,
+            val_start=val_start,
+            test_start=test_start,
+            horizon_days=14,
+        )
+
+        self.assertGreater(len(splits.train_df), 0)
+        self.assertGreater(len(splits.val_df), 0)
+        self.assertGreater(len(splits.test_df), 0)
+        self.assertGreater(splits.purged_train_rows, 0)
+        self.assertGreater(splits.purged_val_rows, 0)
+
+        # Strict chronological & embargo assertions: zero target overlap across boundaries
+        max_train_target = (splits.train_df["trade_date"] + pd.Timedelta(days=14)).max()
+        max_val_target = (splits.val_df["trade_date"] + pd.Timedelta(days=14)).max()
+        self.assertLess(max_train_target, val_start)
+        self.assertGreaterEqual(splits.val_df["trade_date"].min(), val_start)
+        self.assertLess(max_val_target, test_start)
+        self.assertGreaterEqual(splits.test_df["trade_date"].min(), test_start)
+
+        # Walk-forward CV inside Train also obeys horizon embargo
+        folds = list(iter_purged_walk_forward_folds(splits.train_df, n_splits=3, horizon_days=14, min_train_days=40))
+        self.assertEqual(len(folds), 3)
+        for _, f_train, f_val in folds:
+            fold_val_start = f_val["trade_date"].min()
+            self.assertLess((f_train["trade_date"] + pd.Timedelta(days=14)).max(), fold_val_start)
+
+    def test_fold_preprocessor_fits_only_on_train_fold(self) -> None:
+        x_train = pd.DataFrame({"a": [1.0, 2.0, 3.0, None], "b": [10.0, 20.0, 30.0, 40.0]})
+        x_val = pd.DataFrame({"a": [10000.0, None], "b": [50000.0, None]})
+
+        prep = FoldPreprocessor(clip_quantiles=(0.0, 0.95)).fit(x_train)
+        expected_medians = dict(prep.medians_)
+        expected_bounds = dict(prep.clip_bounds_)
+
+        transformed_val = prep.transform(x_val)
+        self.assertEqual(prep.medians_, expected_medians)
+        self.assertEqual(prep.clip_bounds_, expected_bounds)
+        # Missing val cell filled with train median (2.0), NOT val's 10000.0
+        self.assertAlmostEqual(float(transformed_val.loc[1, "a"]), expected_medians["a"])
+        # Extreme val outlier clipped strictly to train upper bound
+        self.assertLessEqual(float(transformed_val.loc[0, "a"]), expected_bounds["a"][1])
 
     def test_sql_window_views_never_include_current_row(self) -> None:
         sql_file = PROJECT_ROOT / "sql" / "03_public_window_features.sql"
@@ -60,4 +134,3 @@ class TestNoLeakage(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
