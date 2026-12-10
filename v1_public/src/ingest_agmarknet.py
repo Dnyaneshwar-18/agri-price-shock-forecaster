@@ -14,6 +14,7 @@ Enforces:
 
 from __future__ import annotations
 
+import argparse
 import logging
 import os
 from collections.abc import Iterable
@@ -23,6 +24,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import requests
+from dotenv import load_dotenv
 
 from v1_public.config import (
     ACTIVE_COMMODITY_MANDIS,
@@ -30,6 +32,8 @@ from v1_public.config import (
     DECIMAL_SHIFT_SPIKE_RATIO,
     MANDI_ALIASES,
     MIN_TRADING_DAY_COVERAGE,
+    PROCESSED_DATA_DIR,
+    PROJECT_ROOT,
     QUINTAL_TO_KG_DIVISOR,
     RAW_DATA_DIR,
 )
@@ -79,10 +83,33 @@ class IngestionResult:
     unmatched_mandis: tuple[str, ...]
 
 
+def _load_project_env() -> None:
+    """Safely load local .env variables without logging or printing secrets."""
+    env_path = PROJECT_ROOT / ".env"
+    if env_path.exists():
+        load_dotenv(dotenv_path=env_path, override=False)
+
+
 def _normalize_text(val: object) -> str:
     if val is None or (isinstance(val, float) and np.isnan(val)):
         return ""
     return " ".join(str(val).strip().lower().split())
+
+
+def _parse_agmarknet_dates(series: pd.Series) -> pd.Series:
+    """Parse ISO YYYY-MM-DD dates with dayfirst=False and DD/MM/YYYY dates with dayfirst=True."""
+    text = series.astype(str).str.strip()
+    iso_mask = text.str.match(r"^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[T\s].*)?$", na=False)
+    parsed = pd.Series(pd.NaT, index=series.index, dtype="datetime64[ns]")
+    if iso_mask.any():
+        parsed.loc[iso_mask] = pd.to_datetime(
+            text.loc[iso_mask], format="mixed", dayfirst=False, errors="coerce"
+        )
+    if (~iso_mask).any():
+        parsed.loc[~iso_mask] = pd.to_datetime(
+            text.loc[~iso_mask], format="mixed", dayfirst=True, errors="coerce"
+        )
+    return parsed.dt.normalize()
 
 
 def canonicalize_commodity(raw_name: object) -> str | None:
@@ -270,8 +297,8 @@ def normalize_and_clean_agmarknet(
     df = _standardize_columns(raw_df)
     df["source_mode"] = source_mode_series.values
 
-    # Parse dates cleanly (supports ISO and DD/MM/YYYY common in Agmarknet 2.0)
-    df["trade_date"] = pd.to_datetime(df["trade_date"], dayfirst=True, errors="coerce").dt.normalize()
+    # Parse dates safely without swapping month/day on ISO vs DD/MM/YYYY strings
+    df["trade_date"] = _parse_agmarknet_dates(df["trade_date"])
     for col in ("min_price", "modal_price", "max_price", "arrival_tonnes"):
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
@@ -319,6 +346,12 @@ def normalize_and_clean_agmarknet(
     )
 
     divisor = QUINTAL_TO_KG_DIVISOR if price_unit == "quintal" else 1.0
+    logger.info(
+        "Standardizing Agmarknet prices (%s -> INR/Kg, divisor=%.1f) across %d target rows.",
+        price_unit,
+        divisor,
+        len(target_df),
+    )
     target_df["min_price_kg"] = target_df["min_price"] / divisor
     target_df["modal_price_kg"] = target_df["modal_price"] / divisor
     target_df["max_price_kg"] = target_df["max_price"] / divisor
@@ -376,13 +409,68 @@ def normalize_and_clean_agmarknet(
     )
 
 
+def _merge_ingestion_results(csv_res: IngestionResult, api_res: IngestionResult) -> IngestionResult:
+    """Merge CSV and API ingestion outputs without double-counting overlapping dates."""
+    clean_parts = [df for df in (csv_res.clean_df, api_res.clean_df) if not df.empty]
+    if clean_parts:
+        merged_clean = (
+            pd.concat(clean_parts, ignore_index=True)
+            .drop_duplicates(subset=["trade_date", "commodity_name", "mandi_name"], keep="last")
+            .sort_values(["commodity_name", "mandi_name", "trade_date"])
+            .reset_index(drop=True)
+        )
+    else:
+        merged_clean = pd.DataFrame()
+
+    quarantine_parts = [df for df in (csv_res.quarantine_df, api_res.quarantine_df) if not df.empty]
+    merged_quarantine = (
+        pd.concat(quarantine_parts, ignore_index=True) if quarantine_parts else pd.DataFrame()
+    )
+    unmatched = tuple(sorted(set(csv_res.unmatched_mandis) | set(api_res.unmatched_mandis)))
+    return IngestionResult(
+        clean_df=merged_clean,
+        quarantine_df=merged_quarantine,
+        viability_df=compute_series_coverage(merged_clean),
+        unmatched_mandis=unmatched,
+    )
+
+
 def ingest_agmarknet(
     prefer_api: bool = True,
     csv_dir: Path | str | None = None,
+    mode: str | None = None,
+    price_unit: str = "quintal",
 ) -> IngestionResult:
-    """Run dual-source ingestion: tries data.gov.in API if configured, else falls back to local CSV."""
+    """Run dual-source ingestion supporting 'csv', 'api', 'both', or auto-fallback."""
+    _load_project_env()
+
+    resolved_mode = (mode or ("auto" if prefer_api else "csv")).strip().lower()
+    if resolved_mode not in {"csv", "api", "both", "auto"}:
+        raise ValueError(f"Unsupported ingestion mode: {resolved_mode}")
+
+    if resolved_mode == "csv":
+        return normalize_and_clean_agmarknet(
+            load_local_agmarknet_files(csv_dir=csv_dir), price_unit=price_unit
+        )
+
+    if resolved_mode == "api":
+        return normalize_and_clean_agmarknet(fetch_from_data_gov_api(), price_unit=price_unit)
+
+    if resolved_mode == "both":
+        csv_res = normalize_and_clean_agmarknet(
+            load_local_agmarknet_files(csv_dir=csv_dir), price_unit=price_unit
+        )
+        api_res = IngestionResult(pd.DataFrame(), pd.DataFrame(), compute_series_coverage(pd.DataFrame()), ())
+        try:
+            api_raw = fetch_from_data_gov_api()
+            api_res = normalize_and_clean_agmarknet(api_raw, price_unit=price_unit)
+        except (requests.RequestException, ValueError, RuntimeError) as exc:
+            logger.warning("data.gov.in API pull skipped/failed (%s); keeping local CSV records.", exc)
+        return _merge_ingestion_results(csv_res, api_res)
+
+    # Legacy 'auto' behavior: try API if key configured, else fallback to local CSV
     raw_df = pd.DataFrame()
-    if prefer_api and os.getenv("DATA_GOV_API_KEY", "").strip() not in ("", "your_free_data_gov_in_api_key_here"):
+    if os.getenv("DATA_GOV_API_KEY", "").strip() not in ("", "your_free_data_gov_in_api_key_here"):
         try:
             raw_df = fetch_from_data_gov_api()
         except (requests.RequestException, ValueError, RuntimeError) as exc:
@@ -391,5 +479,172 @@ def ingest_agmarknet(
     if raw_df.empty:
         raw_df = load_local_agmarknet_files(csv_dir=csv_dir)
 
-    return normalize_and_clean_agmarknet(raw_df)
+    return normalize_and_clean_agmarknet(raw_df, price_unit=price_unit)
+
+
+def save_processed_ingestion(
+    result: IngestionResult,
+    processed_dir: Path | str = PROCESSED_DATA_DIR,
+) -> tuple[Path | None, Path | None]:
+    """Persist cleaned INR/Kg daily records and quarantined rows to processed_dir."""
+    out_dir = Path(processed_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    clean_path: Path | None = None
+    quarantine_path: Path | None = None
+
+    if not result.clean_df.empty:
+        clean_path = out_dir / "public_clean.parquet"
+        result.clean_df.to_parquet(clean_path, index=False)
+        logger.info("Saved %d clean daily rows -> %s", len(result.clean_df), clean_path)
+
+    if not result.quarantine_df.empty:
+        quarantine_path = out_dir / "public_quarantine.csv"
+        result.quarantine_df.to_csv(quarantine_path, index=False)
+        logger.info("Saved %d quarantined rows -> %s", len(result.quarantine_df), quarantine_path)
+
+    return clean_path, quarantine_path
+
+
+def write_to_postgres(result: IngestionResult) -> tuple[int, int]:
+    """Upsert cleaned mandi records and insert quarantine rows into local PostgreSQL agri_intel."""
+    _load_project_env()
+    import psycopg2
+    from psycopg2.extras import execute_values
+
+    conn = psycopg2.connect(
+        host=os.getenv("AGRI_DB_HOST", "localhost"),
+        port=int(os.getenv("AGRI_DB_PORT", "5432")),
+        dbname=os.getenv("AGRI_DB_NAME", "agri_intel"),
+        user=os.getenv("AGRI_DB_USER", "postgres"),
+        password=os.getenv("AGRI_DB_PASSWORD", ""),
+    )
+
+    clean_count = 0
+    quarantine_count = 0
+    try:
+        with conn, conn.cursor() as cur:
+                if not result.clean_df.empty:
+                    clean_records = [
+                        (
+                            pd.Timestamp(r["trade_date"]).date(),
+                            str(r["commodity_name"]),
+                            str(r["mandi_name"]),
+                            float(r["min_price_kg"]) if pd.notna(r["min_price_kg"]) else None,
+                            float(r["modal_price_kg"]) if pd.notna(r["modal_price_kg"]) else None,
+                            float(r["max_price_kg"]) if pd.notna(r["max_price_kg"]) else None,
+                            float(r["arrival_tonnes"]) if pd.notna(r["arrival_tonnes"]) else None,
+                            int(r["market_open_flag"]),
+                            str(r["source_mode"]),
+                        )
+                        for _, r in result.clean_df.iterrows()
+                    ]
+                    execute_values(
+                        cur,
+                        """
+                        INSERT INTO public_data.fact_mandi_daily (
+                            trade_date, commodity_name, mandi_name,
+                            min_price_kg, modal_price_kg, max_price_kg,
+                            arrival_tonnes, market_open_flag, source_mode
+                        ) VALUES %s
+                        ON CONFLICT (trade_date, commodity_name, mandi_name)
+                        DO UPDATE SET
+                            min_price_kg = EXCLUDED.min_price_kg,
+                            modal_price_kg = EXCLUDED.modal_price_kg,
+                            max_price_kg = EXCLUDED.max_price_kg,
+                            arrival_tonnes = EXCLUDED.arrival_tonnes,
+                            market_open_flag = EXCLUDED.market_open_flag,
+                            source_mode = EXCLUDED.source_mode,
+                            ingested_at = NOW();
+                        """,
+                        clean_records,
+                    )
+                    clean_count = len(clean_records)
+
+                if not result.quarantine_df.empty:
+                    q_records = [
+                        (
+                            pd.Timestamp(r["trade_date"]).date() if pd.notna(r.get("trade_date")) else None,
+                            str(r.get("commodity_raw") or r.get("commodity_name") or ""),
+                            str(r.get("mandi_raw") or r.get("mandi_name") or ""),
+                            float(r["min_price"]) if pd.notna(r.get("min_price")) else (float(r["min_price_kg"]) if pd.notna(r.get("min_price_kg")) else None),
+                            float(r["modal_price"]) if pd.notna(r.get("modal_price")) else (float(r["modal_price_kg"]) if pd.notna(r.get("modal_price_kg")) else None),
+                            float(r["max_price"]) if pd.notna(r.get("max_price")) else (float(r["max_price_kg"]) if pd.notna(r.get("max_price_kg")) else None),
+                            float(r["arrival_tonnes"]) if pd.notna(r.get("arrival_tonnes")) else None,
+                            str(r["quarantine_reason"]),
+                            str(r.get("source_mode", "agmarknet_csv")),
+                        )
+                        for _, r in result.quarantine_df.iterrows()
+                    ]
+                    execute_values(
+                        cur,
+                        """
+                        INSERT INTO public_data.quarantine_mandi_rows (
+                            trade_date, raw_commodity, raw_mandi,
+                            min_price_raw, modal_price_raw, max_price_raw,
+                            arrival_raw, quarantine_reason, source_mode
+                        ) VALUES %s;
+                        """,
+                        q_records,
+                    )
+                    quarantine_count = len(q_records)
+    finally:
+        conn.close()
+
+    logger.info("PostgreSQL write complete: upserted %d clean rows, logged %d quarantine rows.", clean_count, quarantine_count)
+    return clean_count, quarantine_count
+
+
+def _build_cli_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Ingest and normalize Agmarknet daily prices (INR/Kg) and arrivals."
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("csv", "api", "both"),
+        default="csv",
+        help="Ingestion source mode: local CSVs, data.gov.in API, or both merged.",
+    )
+    parser.add_argument("--csv-dir", type=Path, default=None, help="Directory with raw Agmarknet CSV/XLSX files.")
+    parser.add_argument(
+        "--price-unit",
+        choices=("quintal", "kg"),
+        default="quintal",
+        help="Input price unit before INR/Kg conversion (default: quintal -> divide by 100).",
+    )
+    parser.add_argument(
+        "--processed-dir",
+        type=Path,
+        default=PROCESSED_DATA_DIR,
+        help="Output directory for public_clean.parquet and public_quarantine.csv.",
+    )
+    parser.add_argument("--no-save-processed", action="store_true", help="Skip writing processed parquet/CSV files.")
+    parser.add_argument("--write-db", action="store_true", help="Upsert normalized rows into PostgreSQL agri_intel.")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
+    args = _build_cli_parser().parse_args(argv)
+
+    result = ingest_agmarknet(mode=args.mode, csv_dir=args.csv_dir, price_unit=args.price_unit)
+    logger.info(
+        "Ingestion summary (mode=%s): %d clean rows | %d quarantined rows | %d unmatched mandi strings.",
+        args.mode,
+        len(result.clean_df),
+        len(result.quarantine_df),
+        len(result.unmatched_mandis),
+    )
+    if not result.viability_df.empty:
+        logger.info("Series viability report:\n%s", result.viability_df.to_string(index=False))
+
+    if not args.no_save_processed:
+        save_processed_ingestion(result, processed_dir=args.processed_dir)
+    if args.write_db:
+        write_to_postgres(result)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
 
