@@ -17,8 +17,11 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import shutil
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from pathlib import Path
 
 import numpy as np
@@ -42,6 +45,110 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_DATA_GOV_RESOURCE_ID = "9ef84268-d588-465a-a308-a864a43d0070"
 DATA_GOV_BASE_URL = "https://api.data.gov.in/resource/{resource_id}"
+AGMARKNET_REPORT_URL = "https://agmarknet.gov.in/SearchCmmMdi.aspx"
+
+
+class AgmarknetWebBlockedError(RuntimeError):
+    """Raised when Agmarknet web endpoint requires interactive browser/CAPTCHA or times out."""
+
+
+class _HTMLTableParser(HTMLParser):
+    """Minimal stdlib HTML table parser for Agmarknet HTML-wrapped .xls exports."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tables: list[list[list[str]]] = []
+        self._in_table = False
+        self._in_row = False
+        self._in_cell = False
+        self._current_table: list[list[str]] = []
+        self._current_row: list[str] = []
+        self._current_cell: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t == "table":
+            self._in_table = True
+            self._current_table = []
+        elif t == "tr" and self._in_table:
+            self._in_row = True
+            self._current_row = []
+        elif t in {"th", "td"} and self._in_row:
+            self._in_cell = True
+            self._current_cell = []
+
+    def handle_data(self, data: str) -> None:
+        if self._in_cell:
+            self._current_cell.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in {"th", "td"} and self._in_cell:
+            text = " ".join("".join(self._current_cell).replace("\xa0", " ").split())
+            self._current_row.append(text)
+            self._in_cell = False
+        elif t == "tr" and self._in_row:
+            if any(cell != "" for cell in self._current_row):
+                self._current_table.append(self._current_row)
+            self._in_row = False
+        elif t == "table" and self._in_table:
+            if self._current_table:
+                self.tables.append(self._current_table)
+            self._in_table = False
+
+
+def _parse_html_table_to_df(html_text: str) -> pd.DataFrame:
+    """Extract the Agmarknet data table from an HTML-wrapped .xls string."""
+    parser = _HTMLTableParser()
+    parser.feed(html_text)
+    if not parser.tables:
+        raise ValueError("No HTML tables found inside Agmarknet .xls export.")
+
+    best_table = max(parser.tables, key=lambda tbl: (len(tbl), len(tbl[0]) if tbl else 0))
+    if len(best_table) < 2:
+        return pd.DataFrame()
+
+    # Locate the header row containing standard Agmarknet keywords
+    header_idx = 0
+    for idx, row in enumerate(best_table[:5]):
+        joined = " ".join(c.lower() for c in row)
+        if ("commodity" in joined or "market" in joined) and ("price" in joined or "date" in joined):
+            header_idx = idx
+            break
+
+    headers = best_table[header_idx]
+    width = len(headers)
+    data_rows = [
+        (row + [""] * width)[:width]
+        for row in best_table[header_idx + 1 :]
+        if len(row) >= max(3, width - 2)
+    ]
+    return pd.DataFrame(data_rows, columns=headers)
+
+
+def _read_agmarknet_table_file(path: Path) -> pd.DataFrame:
+    """Read CSV, XLSX, or HTML-wrapped XLS Agmarknet exports cleanly."""
+    suffix = path.suffix.lower()
+    if suffix == ".csv":
+        try:
+            return pd.read_csv(path, encoding="utf-8-sig")
+        except UnicodeDecodeError:
+            return pd.read_csv(path, encoding="cp1252")
+
+    if suffix == ".xlsx":
+        return pd.read_excel(path, engine="openpyxl")
+
+    if suffix == ".xls":
+        raw_head = path.read_bytes()[:1024].decode("utf-8", errors="ignore").lower()
+        if any(marker in raw_head for marker in ("<html", "<table", "<!doctype", "<tr")):
+            try:
+                html_text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                html_text = path.read_text(encoding="cp1252", errors="ignore")
+            return _parse_html_table_to_df(html_text)
+        return pd.read_excel(path)
+
+    raise ValueError(f"Unsupported Agmarknet file extension: {path.suffix}")
 
 # Flexible column alias mapping across data.gov.in JSON & Agmarknet 2.0 CSV/XLSX exports
 COLUMN_SYNONYMS: dict[str, tuple[str, ...]] = {
@@ -157,9 +264,10 @@ def fetch_from_data_gov_api(
     commodities: Iterable[str] = ("Turmeric", "Arhar (Tur/Red Gram)(Whole)"),
     limit_per_page: int = 1000,
     max_pages: int = 50,
-    timeout_sec: int = 20,
+    timeout_sec: int = 30,
+    max_retries: int = 2,
 ) -> pd.DataFrame:
-    """Fetch Agmarknet records from data.gov.in API using a free API key."""
+    """Fetch Agmarknet records from data.gov.in API using a free API key with timeout retries."""
     key = api_key or os.getenv("DATA_GOV_API_KEY", "").strip()
     if not key or key == "your_free_data_gov_in_api_key_here":
         raise RuntimeError(
@@ -180,10 +288,19 @@ def fetch_from_data_gov_api(
                 "offset": offset,
                 "filters[commodity]": commodity_query,
             }
-            resp = requests.get(url, params=params, timeout=timeout_sec)
-            resp.raise_for_status()
-            payload = resp.json()
-            records = payload.get("records", [])
+            payload = None
+            for attempt in range(max_retries + 1):
+                try:
+                    resp = requests.get(url, params=params, timeout=timeout_sec)
+                    resp.raise_for_status()
+                    payload = resp.json()
+                    break
+                except (requests.Timeout, requests.ConnectionError):
+                    if attempt >= max_retries:
+                        raise
+                    time.sleep(1.5 * (attempt + 1))
+
+            records = payload.get("records", []) if payload else []
             if not records:
                 break
             all_records.extend(records)
@@ -198,21 +315,91 @@ def fetch_from_data_gov_api(
     return raw_df
 
 
+def format_manual_agmarknet_checklist() -> str:
+    """Return a concise 1-minute manual Agmarknet export checklist."""
+    return (
+        "\n=== 1-Minute Manual Agmarknet 2.0 Export Checklist ===\n"
+        "Open https://agmarknet.gov.in/ (or Agmarknet 2.0 Price & Arrivals report), select Datewise Prices,\n"
+        "and export (.csv / .xls / .xlsx) for these active hubs into Downloads or v1_public/data/raw/:\n"
+        "  1. Turmeric               -> Sangli (MH), Nizamabad (TG), Erode (TN), Vashi APMC / Navi Mumbai (MH)\n"
+        "  2. Arhar (Tur/Red Gram)   -> Kalaburagi / Gulbarga (KA), Latur (MH), Vashi APMC / Navi Mumbai (MH)\n"
+        "Then run:\n"
+        "  python -m v1_public.src.ingest_agmarknet --mode csv --sync-downloads --write-db\n"
+        "  python -m v1_public.src.run_pipeline --mode csv --write-db\n"
+    )
+
+
+def fetch_from_agmarknet_web(timeout_sec: int = 15) -> pd.DataFrame:
+    """Probe Agmarknet web endpoint only if directly reachable without CAPTCHA/interactive gate."""
+    try:
+        resp = requests.get(AGMARKNET_REPORT_URL, timeout=timeout_sec)
+        resp.raise_for_status()
+    except requests.RequestException as exc:
+        raise AgmarknetWebBlockedError(
+            f"Agmarknet web endpoint unreachable or timed out ({exc})."
+        ) from exc
+
+    body_lower = resp.text.lower()
+    if any(
+        gate in body_lower
+        for gate in ("captcha", "__viewstate", "verify you are human", "cloudflare", "select commodity")
+    ):
+        raise AgmarknetWebBlockedError(
+            "Agmarknet web report requires interactive form/CAPTCHA selection in a browser."
+        )
+
+    try:
+        df = _parse_html_table_to_df(resp.text)
+    except ValueError as exc:
+        raise AgmarknetWebBlockedError(
+            "Agmarknet web page returned an interactive UI shell without direct tabular price data."
+        ) from exc
+    if df.empty:
+        raise AgmarknetWebBlockedError("Agmarknet web response contained no tabular price records.")
+    df["source_mode"] = "agmarknet_csv"
+    return df
+
+
+def sync_downloads_to_raw(
+    downloads_dir: Path | str | None = None,
+    raw_dir: Path | str | None = None,
+) -> tuple[Path, ...]:
+    """Copy verified Agmarknet CSV/XLS/XLSX exports from Downloads into v1_public/data/raw/."""
+    src_dir = Path(downloads_dir) if downloads_dir is not None else (Path.home() / "Downloads")
+    dst_dir = Path(raw_dir) if raw_dir is not None else RAW_DATA_DIR
+    if not src_dir.exists():
+        return ()
+
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    copied: list[Path] = []
+    for path in sorted(src_dir.iterdir()):
+        if not path.is_file() or path.suffix.lower() not in {".csv", ".xls", ".xlsx"}:
+            continue
+        try:
+            df = _read_agmarknet_table_file(path)
+            _standardize_columns(df)
+        except (ValueError, OSError, UnicodeDecodeError):
+            # Skip non-Agmarknet personal spreadsheets silently
+            continue
+        dest = dst_dir / path.name
+        shutil.copy2(path, dest)
+        copied.append(dest)
+        logger.info("Synced Agmarknet export from Downloads -> %s", dest)
+
+    return tuple(copied)
+
+
 def load_local_agmarknet_files(csv_dir: Path | str | None = None) -> pd.DataFrame:
-    """Load and concatenate local Agmarknet 2.0 CSV/XLSX files from raw directory."""
+    """Load and concatenate local Agmarknet 2.0 CSV/XLS/XLSX files from raw directory."""
     folder = Path(csv_dir or os.getenv("AGMARKNET_CSV_DIR", RAW_DATA_DIR))
     if not folder.exists():
         return pd.DataFrame()
 
     frames: list[pd.DataFrame] = []
     for path in sorted(folder.iterdir()):
-        suffix = path.suffix.lower()
-        if suffix == ".csv":
-            df = pd.read_csv(path)
-        elif suffix in {".xlsx", ".xls"}:
-            df = pd.read_excel(path)
-        else:
+        if not path.is_file() or path.suffix.lower() not in {".csv", ".xls", ".xlsx"}:
             continue
+        df = _read_agmarknet_table_file(path)
         df["source_mode"] = "agmarknet_csv"
         df["_source_file"] = path.name
         frames.append(df)
@@ -441,11 +628,11 @@ def ingest_agmarknet(
     mode: str | None = None,
     price_unit: str = "quintal",
 ) -> IngestionResult:
-    """Run dual-source ingestion supporting 'csv', 'api', 'both', or auto-fallback."""
+    """Run dual-source ingestion supporting 'csv', 'api', 'web', 'both', or auto-fallback."""
     _load_project_env()
 
     resolved_mode = (mode or ("auto" if prefer_api else "csv")).strip().lower()
-    if resolved_mode not in {"csv", "api", "both", "auto"}:
+    if resolved_mode not in {"csv", "api", "web", "both", "auto"}:
         raise ValueError(f"Unsupported ingestion mode: {resolved_mode}")
 
     if resolved_mode == "csv":
@@ -455,6 +642,17 @@ def ingest_agmarknet(
 
     if resolved_mode == "api":
         return normalize_and_clean_agmarknet(fetch_from_data_gov_api(), price_unit=price_unit)
+
+    if resolved_mode == "web":
+        try:
+            web_df = fetch_from_agmarknet_web()
+            return normalize_and_clean_agmarknet(web_df, price_unit=price_unit)
+        except AgmarknetWebBlockedError as exc:
+            logger.warning("%s", exc)
+            print(format_manual_agmarknet_checklist())
+            return normalize_and_clean_agmarknet(
+                load_local_agmarknet_files(csv_dir=csv_dir), price_unit=price_unit
+            )
 
     if resolved_mode == "both":
         csv_res = normalize_and_clean_agmarknet(
@@ -601,11 +799,17 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--mode",
-        choices=("csv", "api", "both"),
+        choices=("csv", "api", "web", "both"),
         default="csv",
-        help="Ingestion source mode: local CSVs, data.gov.in API, or both merged.",
+        help="Ingestion source mode: local CSVs, data.gov.in API, Agmarknet web probe, or both merged.",
     )
-    parser.add_argument("--csv-dir", type=Path, default=None, help="Directory with raw Agmarknet CSV/XLSX files.")
+    parser.add_argument("--csv-dir", type=Path, default=None, help="Directory with raw Agmarknet CSV/XLS/XLSX files.")
+    parser.add_argument(
+        "--sync-downloads",
+        action="store_true",
+        help="Copy verified Agmarknet exports from user Downloads into raw directory before ingesting.",
+    )
+    parser.add_argument("--downloads-dir", type=Path, default=None, help="Optional Downloads directory override.")
     parser.add_argument(
         "--price-unit",
         choices=("quintal", "kg"),
@@ -627,6 +831,9 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
     args = _build_cli_parser().parse_args(argv)
 
+    if args.sync_downloads:
+        sync_downloads_to_raw(downloads_dir=args.downloads_dir, raw_dir=args.csv_dir)
+
     result = ingest_agmarknet(mode=args.mode, csv_dir=args.csv_dir, price_unit=args.price_unit)
     logger.info(
         "Ingestion summary (mode=%s): %d clean rows | %d quarantined rows | %d unmatched mandi strings.",
@@ -635,6 +842,8 @@ def main(argv: list[str] | None = None) -> int:
         len(result.quarantine_df),
         len(result.unmatched_mandis),
     )
+    if result.clean_df.empty and args.mode == "csv":
+        print(format_manual_agmarknet_checklist())
     if not result.viability_df.empty:
         logger.info("Series viability report:\n%s", result.viability_df.to_string(index=False))
 

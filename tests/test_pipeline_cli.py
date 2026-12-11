@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import io
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pandas as pd
+import requests
 
-from v1_public.src.ingest_agmarknet import ingest_agmarknet
+from v1_public.src.ingest_agmarknet import ingest_agmarknet, sync_downloads_to_raw
 from v1_public.src.ingest_agmarknet import main as ingest_main
 from v1_public.src.run_pipeline import main as pipeline_main
 
@@ -156,6 +159,71 @@ class TestPipelineCLI(unittest.TestCase):
 
             metrics_json = json.loads((art_dir / "turmeric_sangli_7d_metrics.json").read_text(encoding="utf-8"))
             self.assertFalse(metrics_json["refit_on_val_before_test"])
+
+    def test_html_wrapped_xls_and_downloads_sync(self) -> None:
+        html_xls = """<!DOCTYPE html>
+        <html><body>
+        <table id="cphBody_GridPriceData">
+          <tr>
+            <th>Sl no.</th><th>District Name</th><th>Market Name</th><th>Commodity</th>
+            <th>Variety</th><th>Min Price (Rs./Quintal)</th><th>Max Price (Rs./Quintal)</th>
+            <th>Modal Price (Rs./Quintal)</th><th>Price Date</th>
+          </tr>
+          <tr>
+            <td>1</td><td>Sangli</td><td>Sangli</td><td>Turmeric</td>
+            <td>Finger</td><td>13000</td><td>15000</td><td>14000</td><td>05 Mar 2026</td>
+          </tr>
+          <tr>
+            <td>2</td><td>Latur</td><td>Latur</td><td>Arhar (Tur/Red Gram)(Whole)</td>
+            <td>Red</td><td>9800</td><td>10600</td><td>10200</td><td>05 Mar 2026</td>
+          </tr>
+        </table></body></html>"""
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            dl_dir = tmp / "Downloads"
+            raw_dir = tmp / "raw"
+            dl_dir.mkdir()
+
+            (dl_dir / "Agmarknet_Price_Report.xls").write_text(html_xls, encoding="utf-8")
+            # Unrelated personal spreadsheet must NOT be copied
+            pd.DataFrame({"expense": ["rent"], "amount": [12000]}).to_csv(dl_dir / "personal.csv", index=False)
+
+            copied = sync_downloads_to_raw(downloads_dir=dl_dir, raw_dir=raw_dir)
+            self.assertEqual(len(copied), 1)
+            self.assertEqual(copied[0].name, "Agmarknet_Price_Report.xls")
+            self.assertFalse((raw_dir / "personal.csv").exists())
+
+            res = ingest_agmarknet(mode="csv", csv_dir=raw_dir)
+            self.assertEqual(len(res.clean_df), 2)
+            turmeric_row = res.clean_df[res.clean_df["commodity_name"] == "Turmeric"].iloc[0]
+            self.assertAlmostEqual(float(turmeric_row["modal_price_kg"]), 140.0)
+            self.assertTrue(pd.isna(turmeric_row["arrival_tonnes"]))
+
+    def test_web_mode_prints_checklist_on_gate_or_timeout(self) -> None:
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.text = "<html><form><input name='__VIEWSTATE' /><div class='captcha'>Verify</div></form></html>"
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            buf = io.StringIO()
+            with (
+                patch("v1_public.src.ingest_agmarknet.requests.get", return_value=mock_resp),
+                redirect_stdout(buf),
+            ):
+                res = ingest_agmarknet(mode="web", csv_dir=tmpdir)
+            self.assertTrue(res.clean_df.empty)
+            self.assertIn("1-Minute Manual Agmarknet 2.0 Export Checklist", buf.getvalue())
+
+            buf_timeout = io.StringIO()
+            with (
+                patch("v1_public.src.ingest_agmarknet.requests.get", side_effect=requests.ReadTimeout("timed out")),
+                redirect_stdout(buf_timeout),
+            ):
+                res_timeout = ingest_agmarknet(mode="web", csv_dir=tmpdir)
+            self.assertIn("Sangli", buf_timeout.getvalue())
+            self.assertIn("Kalaburagi", buf_timeout.getvalue())
+            self.assertTrue(res_timeout.clean_df.empty)
 
 
 if __name__ == "__main__":
