@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import json
 import logging
 import os
 import shutil
@@ -420,16 +421,82 @@ def _extract_ceda_items(payload: object) -> list[dict]:
     return []
 
 
+class CedaRateLimitError(RuntimeError):
+    """Raised when CEDA API rate limit/hourly quota is exhausted."""
+
+
+def _parse_retry_after_seconds(resp: requests.Response) -> float:
+    raw = resp.headers.get("Retry-After") or resp.headers.get("Ratelimit-Reset") or "60"
+    try:
+        return max(1.0, float(str(raw).strip()))
+    except ValueError:
+        return 60.0
+
+
 def _ceda_post_or_get_json(
     method: str,
     url: str,
     headers: dict[str, str],
     json_body: dict | None = None,
     timeout_sec: int = 30,
+    max_retries: int = 2,
+    pace_sec: float = 0.35,
 ) -> list[dict]:
-    resp = requests.request(method, url, headers=headers, json=json_body, timeout=timeout_sec)
-    resp.raise_for_status()
-    return _extract_ceda_items(resp.json())
+    for attempt in range(max_retries + 1):
+        if pace_sec > 0:
+            time.sleep(pace_sec)
+        resp = requests.request(method, url, headers=headers, json=json_body, timeout=timeout_sec)
+        remaining = resp.headers.get("Ratelimit-Remaining")
+        if remaining is not None:
+            logger.debug("CEDA %s -> status=%s | Ratelimit-Remaining=%s", url, resp.status_code, remaining)
+        if resp.status_code == 429:
+            retry_after = _parse_retry_after_seconds(resp)
+            if retry_after <= 15.0 and attempt < max_retries:
+                time.sleep(retry_after + 0.5)
+                continue
+            raise CedaRateLimitError(
+                f"CEDA hourly quota (40 req/hr) exhausted; resets in {int(retry_after)}s "
+                f"(~{max(1, round(retry_after / 60))} min)."
+            )
+        resp.raise_for_status()
+        return _extract_ceda_items(resp.json())
+    return []
+
+
+# Primary CEDA commodity -> exact Census 2011 district names (minimizes /markets calls to 7 total)
+PRIMARY_CEDA_COMMODITY_DISTRICTS: dict[str, set[str]] = {
+    "turmeric": {"sangli", "nizamabad", "erode", "mumbai"},
+    "arhar (tur/red gram)(whole)": {"kalaburagi", "gulbarga", "kalburgi", "latur"},
+    "arhar dal(tur dal)": {"mumbai"},
+    "arhar dal (tur dal)": {"mumbai"},
+}
+
+TARGET_CEDA_DISTRICTS: dict[str, str] = {
+    "sangli": "Sangli",
+    "nizamabad": "Nizamabad",
+    "erode": "Erode",
+    "kalaburagi": "Kalaburagi",
+    "gulbarga": "Kalaburagi",
+    "kalburgi": "Kalaburagi",
+    "latur": "Latur",
+    "mumbai": "Vashi APMC",
+}
+
+
+def _load_ceda_metadata_cache(cache_path: Path | None) -> dict:
+    if cache_path is None or not cache_path.exists():
+        return {}
+    try:
+        return json.loads(cache_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_ceda_metadata_cache(cache_path: Path | None, cache: dict) -> None:
+    if cache_path is None:
+        return
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    cache_path.write_text(json.dumps(cache, indent=2), encoding="utf-8")
 
 
 def fetch_from_ceda_api(
@@ -437,7 +504,9 @@ def fetch_from_ceda_api(
     base_url: str | None = None,
     start_date: str | None = None,
     end_date: str | None = None,
+    save_csv_path: Path | str | None = RAW_DATA_DIR / "ceda_agmarknet_historical.csv",
     timeout_sec: int = 30,
+    pace_sec: float = 0.35,
 ) -> pd.DataFrame:
     """Fetch daily prices & arrival quantities from CEDA Ashoka Agmarknet v1 API."""
     key = (api_key or os.getenv("CEDA_API_KEY", "")).strip()
@@ -450,7 +519,6 @@ def fetch_from_ceda_api(
     headers = {
         "Accept": "application/json",
         "Content-Type": "application/json",
-        "x-api-key": key,
         "Authorization": f"Bearer {key}",
     }
 
@@ -458,94 +526,149 @@ def fetch_from_ceda_api(
     start_dt = pd.Timestamp(start_date).normalize() if start_date else (end_dt - pd.Timedelta(days=365))
     start_str, end_str = str(start_dt.date()), str(end_dt.date())
 
-    # 1. Resolve target commodity IDs
-    comm_items = _ceda_post_or_get_json("GET", f"{root}/agmarknet/commodities", headers, timeout_sec=timeout_sec)
-    target_commodities: list[tuple[object, str]] = []
-    for item in comm_items:
-        c_name = item.get("commodity_name") or item.get("commodity") or item.get("name")
-        c_id = item.get("commodity_id") or item.get("id")
-        if c_id is not None and canonicalize_commodity(c_name) is not None:
-            target_commodities.append((c_id, str(c_name)))
+    out_path = Path(save_csv_path) if save_csv_path is not None else None
+    cache_path = (out_path.parent / "_ceda_metadata_cache.json") if out_path is not None else None
+    cache = _load_ceda_metadata_cache(cache_path)
+
+    # 1. Resolve primary target commodity IDs (cached)
+    if "target_commodities" in cache:
+        target_commodities = [tuple(x) for x in cache["target_commodities"]]
+    else:
+        comm_items = _ceda_post_or_get_json(
+            "GET", f"{root}/agmarknet/commodities", headers, timeout_sec=timeout_sec, pace_sec=pace_sec
+        )
+        target_commodities = []
+        for item in comm_items:
+            c_name = item.get("commodity_name") or item.get("commodity") or item.get("name")
+            c_id = item.get("commodity_id") or item.get("id")
+            norm_name = _normalize_text(c_name)
+            canonical_comm = canonicalize_commodity(c_name)
+            if c_id is not None and canonical_comm is not None and norm_name in PRIMARY_CEDA_COMMODITY_DISTRICTS:
+                target_commodities.append((int(c_id), str(c_name), canonical_comm, norm_name))
+        cache["target_commodities"] = target_commodities
+        _save_ceda_metadata_cache(cache_path, cache)
 
     if not target_commodities:
         return pd.DataFrame()
 
-    # 2. Resolve target state IDs (MH, TG, TN, KA) and target market IDs
-    target_states = {"maharashtra", "telangana", "tamil nadu", "karnataka"}
-    geo_items = _ceda_post_or_get_json("GET", f"{root}/agmarknet/geographies", headers, timeout_sec=timeout_sec)
-    state_ids = [
-        g.get("state_id") or g.get("id")
-        for g in geo_items
-        if _normalize_text(g.get("state_name") or g.get("state") or g.get("name")) in target_states
-        and (g.get("state_id") or g.get("id")) is not None
-    ]
-    unique_state_ids = list(dict.fromkeys(state_ids))
-
-    # 3. Query prices & arrival quantities per target commodity and resolved market
-    combined_rows: list[dict] = []
-    for comm_id, comm_label in target_commodities:
-        market_items = _ceda_post_or_get_json(
-            "POST",
-            f"{root}/agmarknet/markets",
-            headers,
-            json_body={"commodity_id": comm_id, "state_id": unique_state_ids} if unique_state_ids else {"commodity_id": comm_id},
-            timeout_sec=timeout_sec,
+    # 2. Resolve target (state_id, district_id) pairs using CEDA census_* fields (cached)
+    if "district_targets" in cache:
+        district_targets = [tuple(x) for x in cache["district_targets"]]
+    else:
+        geo_items = _ceda_post_or_get_json(
+            "GET", f"{root}/agmarknet/geographies", headers, timeout_sec=timeout_sec, pace_sec=pace_sec
         )
-        matched_markets = [
-            m
-            for m in market_items
-            if canonicalize_mandi(m.get("market_name") or m.get("market") or m.get("name")) is not None
-        ]
-        for m in matched_markets:
-            m_id = m.get("market_id") or m.get("id")
-            m_name = m.get("market_name") or m.get("market") or m.get("name")
-            s_id = m.get("state_id")
-            d_id = m.get("district_id")
-            query_payload: dict[str, object] = {
-                "commodity_id": comm_id,
-                "market_id": m_id,
-                "start_date": start_str,
-                "end_date": end_str,
-            }
-            if s_id is not None:
-                query_payload["state_id"] = s_id
-            if d_id is not None:
-                query_payload["district_id"] = d_id
+        district_targets = []
+        seen_districts: set[tuple[int, int]] = set()
+        for g in geo_items:
+            s_id = g.get("census_state_id") or g.get("state_id")
+            d_id = g.get("census_district_id") or g.get("district_id")
+            d_name = _normalize_text(g.get("census_district_name") or g.get("district_name") or g.get("district"))
+            if s_id is not None and d_id is not None and d_name in TARGET_CEDA_DISTRICTS:
+                pair = (int(s_id), int(d_id))
+                if pair not in seen_districts:
+                    seen_districts.add(pair)
+                    district_targets.append((int(s_id), int(d_id), d_name))
+        cache["district_targets"] = district_targets
+        _save_ceda_metadata_cache(cache_path, cache)
 
+    markets_cache: dict[str, dict[str, str]] = cache.setdefault("markets", {})
+
+    # 3. Query markets (cached), prices & arrival quantities per primary (commodity, district) pair
+    combined_rows: list[dict] = []
+    for comm_id, comm_label, canonical_comm, norm_comm in target_commodities:
+        allowed_mandis = set(ACTIVE_COMMODITY_MANDIS.get(canonical_comm, ()))
+        allowed_districts = PRIMARY_CEDA_COMMODITY_DISTRICTS.get(norm_comm, set())
+        for state_id, district_id, d_name in district_targets:
+            if d_name not in allowed_districts:
+                continue
+
+            mkt_cache_key = f"{comm_id}:{state_id}:{district_id}"
+            if mkt_cache_key in markets_cache:
+                matched_markets = {int(k): v for k, v in markets_cache[mkt_cache_key].items()}
+            else:
+                market_items = _ceda_post_or_get_json(
+                    "POST",
+                    f"{root}/agmarknet/markets",
+                    headers,
+                    json_body={
+                        "commodity_id": comm_id,
+                        "state_id": state_id,
+                        "district_id": district_id,
+                        "indicator": "price",
+                    },
+                    timeout_sec=timeout_sec,
+                    pace_sec=pace_sec,
+                )
+                matched_markets = {}
+                for m in market_items:
+                    m_id = m.get("market_id") or m.get("id")
+                    m_name = m.get("market_name") or m.get("market") or m.get("name")
+                    if m_id is not None and canonicalize_mandi(m_name) in allowed_mandis:
+                        matched_markets[int(m_id)] = str(m_name)
+                markets_cache[mkt_cache_key] = {str(k): v for k, v in matched_markets.items()}
+                _save_ceda_metadata_cache(cache_path, cache)
+
+            if not matched_markets:
+                continue
+
+            query_payload = {
+                "commodity_id": comm_id,
+                "state_id": state_id,
+                "district_id": [district_id],
+                "market_id": sorted(matched_markets.keys()),
+                "from_date": start_str,
+                "to_date": end_str,
+            }
             price_rows = _ceda_post_or_get_json(
-                "POST", f"{root}/agmarknet/prices", headers, json_body=query_payload, timeout_sec=timeout_sec
+                "POST", f"{root}/agmarknet/prices", headers, json_body=query_payload, timeout_sec=timeout_sec, pace_sec=pace_sec
             )
             qty_rows = _ceda_post_or_get_json(
-                "POST", f"{root}/agmarknet/quantities", headers, json_body=query_payload, timeout_sec=timeout_sec
+                "POST", f"{root}/agmarknet/quantities", headers, json_body=query_payload, timeout_sec=timeout_sec, pace_sec=pace_sec
             )
 
-            qty_by_date: dict[str, float] = {}
+            qty_by_key: dict[tuple[str, int], float] = {}
             for q in qty_rows:
                 q_date = str(q.get("date") or q.get("arrival_date") or q.get("trade_date") or "")[:10]
-                q_val = q.get("quantity") or q.get("arrivals") or q.get("arrival_tonnes")
-                if q_date and q_val is not None:
-                    qty_by_date[q_date] = float(q_val)
+                q_mkt = q.get("market_id")
+                q_val = q.get("quantity") if q.get("quantity") is not None else q.get("arrivals")
+                if q_date and q_mkt is not None and q_val is not None:
+                    qty_by_key[(q_date, int(q_mkt))] = float(q_val)
 
             for p in price_rows:
                 p_date = str(p.get("date") or p.get("arrival_date") or p.get("trade_date") or "")[:10]
-                if not p_date:
+                p_mkt = p.get("market_id")
+                if not p_date or p_mkt is None:
+                    continue
+                mkt_id_int = int(p_mkt)
+                mkt_label = matched_markets.get(mkt_id_int, p.get("market_name") or p.get("market"))
+                if mkt_label is None:
                     continue
                 combined_rows.append(
                     {
                         "trade_date": p_date,
-                        "commodity_raw": p.get("commodity_name") or p.get("commodity") or comm_label,
-                        "mandi_raw": p.get("market_name") or p.get("market") or m_name,
+                        "commodity": comm_label,
+                        "market": str(mkt_label),
                         "min_price": p.get("min_price") if p.get("min_price") is not None else p.get("min"),
                         "modal_price": p.get("modal_price") if p.get("modal_price") is not None else p.get("modal"),
                         "max_price": p.get("max_price") if p.get("max_price") is not None else p.get("max"),
-                        "arrival_tonnes": qty_by_date.get(p_date, p.get("arrivals")),
-                        "source_mode": "ceda_api",
+                        "arrival_tonnes": qty_by_key.get((p_date, mkt_id_int), p.get("arrivals")),
                     }
                 )
 
+            if out_path is not None and combined_rows:
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                pd.DataFrame(combined_rows).to_csv(out_path, index=False)
+
     if not combined_rows:
         return pd.DataFrame()
-    return pd.DataFrame(combined_rows)
+
+    raw_df = pd.DataFrame(combined_rows)
+    if out_path is not None:
+        logger.info("Saved CEDA historical raw CSV backup (%d rows) -> %s", len(raw_df), out_path)
+
+    raw_df["source_mode"] = "ceda_api"
+    return raw_df
 
 
 def sync_downloads_to_raw(
@@ -834,13 +957,19 @@ def ingest_agmarknet(
     if resolved_mode == "api":
         return normalize_and_clean_agmarknet(fetch_from_data_gov_api(), price_unit=price_unit)
 
+    target_raw_dir = Path(csv_dir or os.getenv("AGMARKNET_CSV_DIR", RAW_DATA_DIR))
+
     if resolved_mode == "ceda":
         return normalize_and_clean_agmarknet(
-            fetch_from_ceda_api(start_date=start_date, end_date=end_date), price_unit=price_unit
+            fetch_from_ceda_api(
+                start_date=start_date,
+                end_date=end_date,
+                save_csv_path=target_raw_dir / "ceda_agmarknet_historical.csv",
+            ),
+            price_unit=price_unit,
         )
 
     if resolved_mode == "hf":
-        target_raw_dir = Path(csv_dir or os.getenv("AGMARKNET_CSV_DIR", RAW_DATA_DIR))
         hf_df = fetch_from_huggingface_archive(
             years=tuple(years) if years is not None else DEFAULT_HF_YEARS,
             save_csv_path=target_raw_dir / "hf_agmarknet_historical.csv",
@@ -874,7 +1003,11 @@ def ingest_agmarknet(
     raw_df = pd.DataFrame()
     if os.getenv("CEDA_API_KEY", "").strip() not in ("", "your_free_ceda_api_key_here"):
         try:
-            raw_df = fetch_from_ceda_api(start_date=start_date, end_date=end_date)
+            raw_df = fetch_from_ceda_api(
+                start_date=start_date,
+                end_date=end_date,
+                save_csv_path=target_raw_dir / "ceda_agmarknet_historical.csv",
+            )
         except (requests.RequestException, ValueError, RuntimeError) as exc:
             logger.warning("CEDA API pull failed (%s); trying data.gov.in / local CSVs.", exc)
 

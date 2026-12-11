@@ -30,6 +30,7 @@ env/
 v1_public/data/raw/*.csv
 v1_public/data/raw/*.xlsx
 v1_public/data/raw/*.xls
+v1_public/data/raw/_ceda_metadata_cache.json
 v1_public/data/processed/*.parquet
 v1_public/data/processed/*.csv
 *.db

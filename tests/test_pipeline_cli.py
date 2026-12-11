@@ -15,7 +15,12 @@ import numpy as np
 import pandas as pd
 import requests
 
-from v1_public.src.ingest_agmarknet import ingest_agmarknet, sync_downloads_to_raw
+from v1_public.src.ingest_agmarknet import (
+    CedaRateLimitError,
+    fetch_from_ceda_api,
+    ingest_agmarknet,
+    sync_downloads_to_raw,
+)
 from v1_public.src.ingest_agmarknet import main as ingest_main
 from v1_public.src.run_pipeline import main as pipeline_main
 
@@ -303,22 +308,55 @@ class TestPipelineCLI(unittest.TestCase):
 
     def test_ceda_mode_merges_prices_and_quantities_and_auto_cascades(self) -> None:
         def _fake_ceda_request(method: str, url: str, headers: dict, json: dict | None = None, timeout: int = 30) -> MagicMock:
+            self.assertIn("Bearer ", headers.get("Authorization", ""))
             resp = MagicMock()
+            resp.status_code = 200
             resp.raise_for_status.return_value = None
             if url.endswith("/agmarknet/commodities"):
-                resp.json.return_value = {"output": {"data": [{"commodity_id": 19, "commodity_name": "Turmeric"}]}}
+                resp.json.return_value = {"output": {"data": [{"commodity_id": 39, "commodity_name": "Turmeric"}]}}
             elif url.endswith("/agmarknet/geographies"):
-                resp.json.return_value = {"output": {"data": [{"state_id": 27, "state_name": "Maharashtra"}]}}
-            elif url.endswith("/agmarknet/markets"):
-                resp.json.return_value = {"output": {"data": [{"market_id": 101, "market_name": "Sangli", "state_id": 27}]}}
-            elif url.endswith("/agmarknet/prices"):
                 resp.json.return_value = {
                     "output": {
                         "data": [
                             {
-                                "date": "2026-04-01",
-                                "commodity_name": "Turmeric",
+                                "census_state_id": 27,
+                                "census_state_name": "Maharashtra",
+                                "census_district_id": 531,
+                                "census_district_name": "Sangli",
+                            }
+                        ]
+                    }
+                }
+            elif url.endswith("/agmarknet/markets"):
+                self.assertEqual(json["indicator"], "price")
+                self.assertIsInstance(json["state_id"], int)
+                self.assertIsInstance(json["district_id"], int)
+                resp.json.return_value = {
+                    "output": {
+                        "data": [
+                            {
+                                "census_state_id": 27,
+                                "census_district_id": 531,
+                                "market_id": 174,
                                 "market_name": "Sangli",
+                            }
+                        ]
+                    }
+                }
+            elif url.endswith("/agmarknet/prices"):
+                self.assertEqual(json["from_date"], "2026-04-01")
+                self.assertEqual(json["to_date"], "2026-04-02")
+                self.assertEqual(json["district_id"], [531])
+                self.assertEqual(json["market_id"], [174])
+                resp.json.return_value = {
+                    "output": {
+                        "data": [
+                            {
+                                "date": "2026-04-01T00:00:00.000Z",
+                                "commodity_id": 39,
+                                "census_state_id": 27,
+                                "census_district_id": 531,
+                                "market_id": 174,
                                 "min_price": 13500,
                                 "modal_price": 14500,
                                 "max_price": 15500,
@@ -327,16 +365,41 @@ class TestPipelineCLI(unittest.TestCase):
                     }
                 }
             elif url.endswith("/agmarknet/quantities"):
-                resp.json.return_value = {"output": {"data": [{"date": "2026-04-01", "quantity": 125.5}]}}
+                self.assertEqual(json["from_date"], "2026-04-01")
+                self.assertEqual(json["market_id"], [174])
+                resp.json.return_value = {
+                    "output": {
+                        "data": [
+                            {
+                                "date": "2026-04-01T00:00:00.000Z",
+                                "commodity_id": 39,
+                                "market_id": 174,
+                                "quantity": 125.5,
+                            }
+                        ]
+                    }
+                }
             else:
                 resp.json.return_value = {}
             return resp
 
-        with (
-            patch.dict(os.environ, {"CEDA_API_KEY": "test_ceda_key"}, clear=False),
-            patch("v1_public.src.ingest_agmarknet.requests.request", side_effect=_fake_ceda_request),
-        ):
-            res = ingest_agmarknet(mode="ceda", start_date="2026-04-01", end_date="2026-04-02")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            raw_dir = Path(tmpdir)
+            with (
+                patch.dict(os.environ, {"CEDA_API_KEY": "test_ceda_key"}, clear=False),
+                patch("v1_public.src.ingest_agmarknet.requests.request", side_effect=_fake_ceda_request),
+            ):
+                res = ingest_agmarknet(
+                    mode="ceda",
+                    csv_dir=raw_dir,
+                    start_date="2026-04-01",
+                    end_date="2026-04-02",
+                )
+            backup_csv = raw_dir / "ceda_agmarknet_historical.csv"
+            self.assertTrue(backup_csv.exists())
+            backup_df = pd.read_csv(backup_csv)
+            self.assertEqual(len(backup_df), 1)
+            self.assertAlmostEqual(float(backup_df.iloc[0]["arrival_tonnes"]), 125.5)
 
         self.assertEqual(len(res.clean_df), 1)
         row = res.clean_df.iloc[0]
@@ -361,6 +424,95 @@ class TestPipelineCLI(unittest.TestCase):
                 auto_res = ingest_agmarknet(mode="auto", csv_dir=raw_dir)
             self.assertFalse(auto_res.clean_df.empty)
             self.assertTrue((auto_res.clean_df["source_mode"] == "agmarknet_csv").all())
+
+    def test_ceda_metadata_cache_and_rate_limit_fail_fast(self) -> None:
+        called_urls: list[str] = []
+
+        def _fake_request(method: str, url: str, headers: dict, json: dict | None = None, timeout: int = 30) -> MagicMock:
+            called_urls.append(url)
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.headers = {"Ratelimit-Remaining": "35"}
+            resp.raise_for_status.return_value = None
+            if url.endswith("/agmarknet/commodities"):
+                resp.json.return_value = {"output": {"data": [{"commodity_id": 39, "commodity_name": "Turmeric"}]}}
+            elif url.endswith("/agmarknet/geographies"):
+                resp.json.return_value = {
+                    "output": {
+                        "data": [
+                            {
+                                "census_state_id": 27,
+                                "census_state_name": "Maharashtra",
+                                "census_district_id": 531,
+                                "census_district_name": "Sangli",
+                            }
+                        ]
+                    }
+                }
+            elif url.endswith("/agmarknet/markets"):
+                resp.json.return_value = {
+                    "output": {"data": [{"market_id": 174, "market_name": "Sangli"}]}
+                }
+            elif url.endswith("/agmarknet/prices"):
+                resp.json.return_value = {
+                    "output": {
+                        "data": [
+                            {
+                                "date": "2026-04-01",
+                                "market_id": 174,
+                                "min_price": 13000,
+                                "modal_price": 14000,
+                                "max_price": 15000,
+                            }
+                        ]
+                    }
+                }
+            elif url.endswith("/agmarknet/quantities"):
+                resp.json.return_value = {"output": {"data": [{"date": "2026-04-01", "market_id": 174, "quantity": 50.0}]}}
+            return resp
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            csv_backup = Path(tmpdir) / "ceda_backup.csv"
+            with patch("v1_public.src.ingest_agmarknet.requests.request", side_effect=_fake_request):
+                # Cold run hits commodities, geographies, markets, prices, quantities (5 calls)
+                fetch_from_ceda_api(
+                    api_key="test_key",
+                    start_date="2026-04-01",
+                    end_date="2026-04-02",
+                    save_csv_path=csv_backup,
+                    pace_sec=0.0,
+                )
+                self.assertEqual(len(called_urls), 5)
+                self.assertTrue((Path(tmpdir) / "_ceda_metadata_cache.json").exists())
+
+                called_urls.clear()
+                # Warm run skips commodities, geographies, markets (only 2 calls: prices + quantities)
+                fetch_from_ceda_api(
+                    api_key="test_key",
+                    start_date="2026-04-01",
+                    end_date="2026-04-02",
+                    save_csv_path=csv_backup,
+                    pace_sec=0.0,
+                )
+                self.assertEqual(len(called_urls), 2)
+                self.assertTrue(all(u.endswith(("/prices", "/quantities")) for u in called_urls))
+
+        # Hourly 429 with Retry-After > 15s fails fast on attempt #1 without retrying
+        called_429: list[str] = []
+
+        def _fake_429(*args, **kwargs) -> MagicMock:
+            called_429.append("hit")
+            r = MagicMock()
+            r.status_code = 429
+            r.headers = {"Retry-After": "2966", "Ratelimit-Remaining": "0"}
+            return r
+
+        with (
+            patch("v1_public.src.ingest_agmarknet.requests.request", side_effect=_fake_429),
+            self.assertRaises(CedaRateLimitError),
+        ):
+            fetch_from_ceda_api(api_key="test_key", save_csv_path=None, pace_sec=0.0)
+        self.assertEqual(len(called_429), 1)
 
 
 if __name__ == "__main__":
