@@ -1,0 +1,68 @@
+{
+  "commodity_name": "Turmeric",
+  "mandi_name": "Vashi APMC",
+  "horizon_days": 7,
+  "val_start": "2024-03-26",
+  "test_start": "2025-02-07",
+  "purged_train_rows": 3,
+  "purged_val_rows": 2,
+  "refit_on_val_before_test": false,
+  "best_params": {
+    "n_estimators": 160,
+    "learning_rate": 0.04,
+    "max_depth": 4,
+    "num_leaves": 15,
+    "min_child_samples": 25,
+    "subsample": 0.85,
+    "colsample_bytree": 0.75,
+    "reg_alpha": 0.5,
+    "reg_lambda": 2.0
+  },
+  "cv_mean_mae_kg": 13.394,
+  "val_metrics": {
+    "lightgbm": {
+      "mae_kg": 9.0591,
+      "rmse_kg": 13.1886,
+      "mape_pct": 5.1278,
+      "directional_acc": 0.5,
+      "n_obs": 116
+    },
+    "persistence": {
+      "mae_kg": 3.4052,
+      "rmse_kg": 9.6825,
+      "mape_pct": 1.9668,
+      "directional_acc": 0.0,
+      "n_obs": 116
+    },
+    "seasonal_naive": {
+      "mae_kg": 51.4224,
+      "rmse_kg": 132.2476,
+      "mape_pct": 28.5389,
+      "directional_acc": 0.5,
+      "n_obs": 116
+    }
+  },
+  "test_metrics": {
+    "lightgbm": {
+      "mae_kg": 9.8181,
+      "rmse_kg": 15.1125,
+      "mape_pct": 4.7158,
+      "directional_acc": 0.5294,
+      "n_obs": 118
+    },
+    "persistence": {
+      "mae_kg": 4.2373,
+      "rmse_kg": 11.8429,
+      "mape_pct": 2.0978,
+      "directional_acc": 0.0,
+      "n_obs": 118
+    },
+    "seasonal_naive": {
+      "mae_kg": 27.9661,
+      "rmse_kg": 31.411,
+      "mape_pct": 13.1986,
+      "directional_acc": 0.8824,
+      "n_obs": 118
+    }
+  }
+}

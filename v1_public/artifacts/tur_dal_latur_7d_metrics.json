@@ -1,0 +1,68 @@
+{
+  "commodity_name": "Tur Dal",
+  "mandi_name": "Latur",
+  "horizon_days": 7,
+  "val_start": "2024-05-11",
+  "test_start": "2025-01-16",
+  "purged_train_rows": 2,
+  "purged_val_rows": 5,
+  "refit_on_val_before_test": false,
+  "best_params": {
+    "n_estimators": 160,
+    "learning_rate": 0.04,
+    "max_depth": 4,
+    "num_leaves": 15,
+    "min_child_samples": 25,
+    "subsample": 0.85,
+    "colsample_bytree": 0.75,
+    "reg_alpha": 0.5,
+    "reg_lambda": 2.0
+  },
+  "cv_mean_mae_kg": 3.2507,
+  "val_metrics": {
+    "lightgbm": {
+      "mae_kg": 4.8641,
+      "rmse_kg": 6.7476,
+      "mape_pct": 5.4462,
+      "directional_acc": 0.6471,
+      "n_obs": 91
+    },
+    "persistence": {
+      "mae_kg": 5.3046,
+      "rmse_kg": 7.2937,
+      "mape_pct": 5.8339,
+      "directional_acc": 0.0,
+      "n_obs": 91
+    },
+    "seasonal_naive": {
+      "mae_kg": 12.8586,
+      "rmse_kg": 15.0341,
+      "mape_pct": 13.3832,
+      "directional_acc": 0.4588,
+      "n_obs": 91
+    }
+  },
+  "test_metrics": {
+    "lightgbm": {
+      "mae_kg": 2.315,
+      "rmse_kg": 2.895,
+      "mape_pct": 3.3802,
+      "directional_acc": 0.5227,
+      "n_obs": 96
+    },
+    "persistence": {
+      "mae_kg": 1.7688,
+      "rmse_kg": 2.3539,
+      "mape_pct": 2.5793,
+      "directional_acc": 0.0,
+      "n_obs": 96
+    },
+    "seasonal_naive": {
+      "mae_kg": 37.0376,
+      "rmse_kg": 39.3991,
+      "mape_pct": 55.2668,
+      "directional_acc": 0.5227,
+      "n_obs": 96
+    }
+  }
+}

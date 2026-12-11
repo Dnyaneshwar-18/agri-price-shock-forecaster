@@ -1,0 +1,68 @@
+{
+  "commodity_name": "Tur Dal",
+  "mandi_name": "Kalaburagi",
+  "horizon_days": 7,
+  "val_start": "2023-11-22",
+  "test_start": "2024-07-06",
+  "purged_train_rows": 5,
+  "purged_val_rows": 6,
+  "refit_on_val_before_test": false,
+  "best_params": {
+    "n_estimators": 160,
+    "learning_rate": 0.04,
+    "max_depth": 4,
+    "num_leaves": 15,
+    "min_child_samples": 25,
+    "subsample": 0.85,
+    "colsample_bytree": 0.75,
+    "reg_alpha": 0.5,
+    "reg_lambda": 2.0
+  },
+  "cv_mean_mae_kg": 2.8458,
+  "val_metrics": {
+    "lightgbm": {
+      "mae_kg": 3.2807,
+      "rmse_kg": 4.5723,
+      "mape_pct": 3.3098,
+      "directional_acc": 0.578,
+      "n_obs": 109
+    },
+    "persistence": {
+      "mae_kg": 2.9796,
+      "rmse_kg": 4.425,
+      "mape_pct": 2.9964,
+      "directional_acc": 0.0,
+      "n_obs": 109
+    },
+    "seasonal_naive": {
+      "mae_kg": 24.2038,
+      "rmse_kg": 24.8999,
+      "mape_pct": 22.999,
+      "directional_acc": 0.4128,
+      "n_obs": 109
+    }
+  },
+  "test_metrics": {
+    "lightgbm": {
+      "mae_kg": 3.8217,
+      "rmse_kg": 5.2968,
+      "mape_pct": 4.3176,
+      "directional_acc": 0.4737,
+      "n_obs": 116
+    },
+    "persistence": {
+      "mae_kg": 3.1304,
+      "rmse_kg": 4.6953,
+      "mape_pct": 3.5093,
+      "directional_acc": 0.0,
+      "n_obs": 116
+    },
+    "seasonal_naive": {
+      "mae_kg": 14.051,
+      "rmse_kg": 17.0048,
+      "mape_pct": 16.7918,
+      "directional_acc": 0.5439,
+      "n_obs": 116
+    }
+  }
+}

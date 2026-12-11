@@ -1,0 +1,68 @@
+{
+  "commodity_name": "Turmeric",
+  "mandi_name": "Nizamabad",
+  "horizon_days": 14,
+  "val_start": "2024-09-20",
+  "test_start": "2025-05-20",
+  "purged_train_rows": 6,
+  "purged_val_rows": 9,
+  "refit_on_val_before_test": false,
+  "best_params": {
+    "n_estimators": 200,
+    "learning_rate": 0.03,
+    "max_depth": 4,
+    "num_leaves": 12,
+    "min_child_samples": 20,
+    "subsample": 0.8,
+    "colsample_bytree": 0.8,
+    "reg_alpha": 0.2,
+    "reg_lambda": 1.0
+  },
+  "cv_mean_mae_kg": 10.3213,
+  "val_metrics": {
+    "lightgbm": {
+      "mae_kg": 9.1595,
+      "rmse_kg": 11.6388,
+      "mape_pct": 7.7653,
+      "directional_acc": 0.6562,
+      "n_obs": 64
+    },
+    "persistence": {
+      "mae_kg": 10.1913,
+      "rmse_kg": 12.841,
+      "mape_pct": 8.7503,
+      "directional_acc": 0.0,
+      "n_obs": 64
+    },
+    "seasonal_naive": {
+      "mae_kg": 14.7866,
+      "rmse_kg": 18.3696,
+      "mape_pct": 12.31,
+      "directional_acc": 0.5938,
+      "n_obs": 64
+    }
+  },
+  "test_metrics": {
+    "lightgbm": {
+      "mae_kg": 7.3357,
+      "rmse_kg": 9.6819,
+      "mape_pct": 6.5905,
+      "directional_acc": 0.6351,
+      "n_obs": 74
+    },
+    "persistence": {
+      "mae_kg": 7.6054,
+      "rmse_kg": 9.7204,
+      "mape_pct": 6.8291,
+      "directional_acc": 0.0,
+      "n_obs": 74
+    },
+    "seasonal_naive": {
+      "mae_kg": 23.7822,
+      "rmse_kg": 25.8687,
+      "mape_pct": 21.842,
+      "directional_acc": 0.4189,
+      "n_obs": 74
+    }
+  }
+}
