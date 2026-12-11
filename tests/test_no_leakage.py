@@ -120,6 +120,19 @@ class TestNoLeakage(unittest.TestCase):
             fold_val_start = f_val["trade_date"].min()
             self.assertLess((f_train["trade_date"] + pd.Timedelta(days=14)).max(), fold_val_start)
 
+        # Sliding-window train_start trims older training rows while keeping Validation & Test identical
+        slid = make_chronological_splits(
+            modeling_df,
+            train_start="2025-08-01",
+            val_start=val_start,
+            test_start=test_start,
+            horizon_days=14,
+        )
+        self.assertGreaterEqual(slid.train_df["trade_date"].min(), pd.Timestamp("2025-08-01"))
+        self.assertLess(len(slid.train_df), len(splits.train_df))
+        pd.testing.assert_frame_equal(slid.val_df, splits.val_df)
+        pd.testing.assert_frame_equal(slid.test_df, splits.test_df)
+
     def test_fold_preprocessor_fits_only_on_train_fold(self) -> None:
         x_train = pd.DataFrame({"a": [1.0, 2.0, 3.0, None], "b": [10.0, 20.0, 30.0, 40.0]})
         x_val = pd.DataFrame({"a": [10000.0, None], "b": [50000.0, None]})

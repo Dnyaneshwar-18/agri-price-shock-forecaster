@@ -35,6 +35,7 @@ logger = logging.getLogger(__name__)
 def resolve_split_dates(
     series_df: pd.DataFrame,
     horizon_days: int = 7,
+    train_start: str | None = None,
     val_start: str | None = None,
     test_start: str | None = None,
 ) -> tuple[pd.Timestamp, pd.Timestamp]:
@@ -48,6 +49,8 @@ def resolve_split_dates(
 
     target_col = f"target_log_ret_{horizon_days}d"
     valid_mask = series_df["market_open_flag"] == 1
+    if train_start is not None:
+        valid_mask &= pd.to_datetime(series_df["trade_date"]).dt.normalize() >= pd.Timestamp(train_start).normalize()
     if target_col in series_df.columns:
         valid_mask &= series_df[target_col].notna() & series_df["anchor_modal_kg"].notna()
 
@@ -96,6 +99,7 @@ def run_pipeline(
     mode: str = "csv",
     csv_dir: Path | str | None = None,
     price_unit: str = "quintal",
+    train_start: str | None = None,
     val_start: str | None = None,
     test_start: str | None = None,
     horizons: tuple[int, ...] = FORECAST_HORIZONS_DAYS,
@@ -104,6 +108,7 @@ def run_pipeline(
     write_db: bool = False,
     processed_dir: Path | str = PROCESSED_DATA_DIR,
     output_dir: Path | str = ARTIFACTS_DIR,
+    benchmark_name: str = "benchmark_summary.csv",
 ) -> dict[str, pd.DataFrame]:
     """Execute full public pipeline and return summary DataFrames."""
     ingestion = ingest_agmarknet(mode=mode, csv_dir=csv_dir, price_unit=price_unit)
@@ -141,13 +146,18 @@ def run_pipeline(
             for horizon in horizons:
                 try:
                     val_ts, test_ts = resolve_split_dates(
-                        series_df, horizon_days=horizon, val_start=val_start, test_start=test_start
+                        series_df,
+                        horizon_days=horizon,
+                        train_start=train_start,
+                        val_start=val_start,
+                        test_start=test_start,
                     )
                     logger.info(
-                        "Training (%s, %s, %dd) | val_start=%s | test_start=%s | refit_on_val_before_test=%s",
+                        "Training (%s, %s, %dd) | train_start=%s | val_start=%s | test_start=%s | refit_on_val_before_test=%s",
                         commodity,
                         mandi,
                         horizon,
+                        train_start or "earliest",
                         val_ts.date(),
                         test_ts.date(),
                         refit_on_val_before_test,
@@ -159,6 +169,7 @@ def run_pipeline(
                         horizon_days=horizon,
                         val_start=val_ts,
                         test_start=test_ts,
+                        train_start=train_start,
                         refit_on_val_before_test=refit_on_val_before_test,
                         min_train_days=min_train_days,
                         output_dir=output_dir,
@@ -182,6 +193,7 @@ def run_pipeline(
             "commodity": r.commodity_name,
             "mandi": r.mandi_name,
             "horizon_days": r.horizon_days,
+            "train_start": r.train_start or "earliest",
             "val_start": str(val_ts.date()),
             "test_start": str(test_ts.date()),
             "refit_on_val_before_test": r.refit_on_val_before_test,
@@ -195,7 +207,7 @@ def run_pipeline(
         for r, (val_ts, test_ts) in zip(trained_results, split_records, strict=True)
     ]
     summary_df = pd.DataFrame(summary_rows)
-    summary_file = out_path / "benchmark_summary.csv"
+    summary_file = out_path / benchmark_name
     summary_df.to_csv(summary_file, index=False)
     logger.info("Saved consolidated benchmark summary -> %s", summary_file)
 
@@ -211,9 +223,10 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Run end-to-end v1_public ingestion, causal features, and purged LightGBM training."
     )
-    parser.add_argument("--mode", choices=("csv", "api", "both"), default="csv")
+    parser.add_argument("--mode", choices=("csv", "api", "web", "hf", "ceda", "auto", "both"), default="csv")
     parser.add_argument("--csv-dir", type=Path, default=None)
     parser.add_argument("--price-unit", choices=("quintal", "kg"), default="quintal")
+    parser.add_argument("--train-start", type=str, default=None, help="Optional YYYY-MM-DD lower bound for training rows.")
     parser.add_argument("--val-start", type=str, default=None, help="YYYY-MM-DD validation start date.")
     parser.add_argument("--test-start", type=str, default=None, help="YYYY-MM-DD held-out test start date.")
     parser.add_argument("--horizons", type=int, nargs="+", default=list(FORECAST_HORIZONS_DAYS))
@@ -226,6 +239,7 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--write-db", action="store_true", help="Also upsert ingested rows into PostgreSQL agri_intel.")
     parser.add_argument("--processed-dir", type=Path, default=PROCESSED_DATA_DIR)
     parser.add_argument("--output-dir", type=Path, default=ARTIFACTS_DIR)
+    parser.add_argument("--benchmark-name", type=str, default="benchmark_summary.csv")
     return parser
 
 
@@ -236,6 +250,7 @@ def main(argv: list[str] | None = None) -> int:
         mode=args.mode,
         csv_dir=args.csv_dir,
         price_unit=args.price_unit,
+        train_start=args.train_start,
         val_start=args.val_start,
         test_start=args.test_start,
         horizons=tuple(args.horizons),
@@ -244,6 +259,7 @@ def main(argv: list[str] | None = None) -> int:
         write_db=args.write_db,
         processed_dir=args.processed_dir,
         output_dir=args.output_dir,
+        benchmark_name=args.benchmark_name,
     )
     return 0
 

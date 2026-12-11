@@ -85,6 +85,7 @@ class TrainingResult:
     val_metrics: dict[str, dict[str, float]]
     test_metrics: dict[str, dict[str, float]]
     refit_on_val_before_test: bool
+    train_start: str | None
     model_path: Path | None
     report_path: Path | None
     model: LGBMRegressor
@@ -189,6 +190,7 @@ def train_single_series(
     horizon_days: int,
     val_start: pd.Timestamp | str,
     test_start: pd.Timestamp | str,
+    train_start: pd.Timestamp | str | None = None,
     refit_on_val_before_test: bool = False,
     param_grid: tuple[dict[str, Any], ...] = DEFAULT_PARAM_GRID,
     n_cv_splits: int = 3,
@@ -224,6 +226,7 @@ def train_single_series(
         val_start=val_start,
         test_start=test_start,
         horizon_days=horizon_days,
+        train_start=train_start,
     )
     if splits.train_df.empty or splits.val_df.empty or splits.test_df.empty:
         raise ValueError(
@@ -263,9 +266,10 @@ def train_single_series(
 
     # Explicit pre-test training scope (Test itself is never touched before final evaluation)
     if refit_on_val_before_test:
-        pre_test_df = modeling_df.loc[
-            (modeling_df["trade_date"] + pd.Timedelta(days=horizon_days)) < splits.test_start
-        ].sort_values("trade_date").reset_index(drop=True)
+        pre_test_mask = (modeling_df["trade_date"] + pd.Timedelta(days=horizon_days)) < splits.test_start
+        if splits.train_start is not None:
+            pre_test_mask &= modeling_df["trade_date"] >= splits.train_start
+        pre_test_df = modeling_df.loc[pre_test_mask].sort_values("trade_date").reset_index(drop=True)
         final_prep = FoldPreprocessor().fit(pre_test_df[list(FEATURE_COLUMNS)])
         final_model = _fit_lgbm(
             final_prep.transform(pre_test_df[list(FEATURE_COLUMNS)]),
@@ -318,6 +322,7 @@ def train_single_series(
             "commodity_name": commodity_name,
             "mandi_name": mandi_name,
             "horizon_days": horizon_days,
+            "train_start": str(splits.train_start.date()) if splits.train_start is not None else None,
             "val_start": str(splits.val_start.date()),
             "test_start": str(splits.test_start.date()),
             "purged_train_rows": splits.purged_train_rows,
@@ -339,6 +344,7 @@ def train_single_series(
         val_metrics=val_metrics,
         test_metrics=test_metrics,
         refit_on_val_before_test=refit_on_val_before_test,
+        train_start=str(splits.train_start.date()) if splits.train_start is not None else None,
         model_path=model_path,
         report_path=report_path,
         model=final_model,

@@ -22,6 +22,7 @@ class SplitBundle:
     train_df: pd.DataFrame
     val_df: pd.DataFrame
     test_df: pd.DataFrame
+    train_start: pd.Timestamp | None
     val_start: pd.Timestamp
     test_start: pd.Timestamp
     horizon_days: int
@@ -35,12 +36,13 @@ def make_chronological_splits(
     test_start: pd.Timestamp | str,
     horizon_days: int = 7,
     date_col: str = "trade_date",
+    train_start: pd.Timestamp | str | None = None,
 ) -> SplitBundle:
     """Partition data into purged chronological Train / Validation / Test splits.
 
     A row at date t with forward horizon H evaluates prices at (t + H days).
     To prevent boundary leakage:
-      - Train retains rows where (t + H days) < val_start.
+      - Train retains rows where (t >= train_start if set) AND (t + H days) < val_start.
       - Validation retains rows where t >= val_start AND (t + H days) < test_start.
       - Test retains rows where t >= test_start.
     """
@@ -52,15 +54,22 @@ def make_chronological_splits(
     if val_ts >= test_ts:
         raise ValueError(f"val_start ({val_ts.date()}) must be strictly before test_start ({test_ts.date()}).")
 
+    train_ts = pd.Timestamp(train_start).normalize() if train_start is not None else None
+    if train_ts is not None and train_ts >= val_ts:
+        raise ValueError(f"train_start ({train_ts.date()}) must be strictly before val_start ({val_ts.date()}).")
+
     work = df.copy()
     work[date_col] = pd.to_datetime(work[date_col]).dt.normalize()
     target_end = work[date_col] + pd.Timedelta(days=horizon_days)
 
     train_mask = target_end < val_ts
+    if train_ts is not None:
+        train_mask &= work[date_col] >= train_ts
     val_mask = (work[date_col] >= val_ts) & (target_end < test_ts)
     test_mask = work[date_col] >= test_ts
 
-    purged_train_rows = int(((work[date_col] < val_ts) & (target_end >= val_ts)).sum())
+    purged_pre_train = (work[date_col] < val_ts) if train_ts is None else ((work[date_col] >= train_ts) & (work[date_col] < val_ts))
+    purged_train_rows = int((purged_pre_train & (target_end >= val_ts)).sum())
     purged_val_rows = int(
         ((work[date_col] >= val_ts) & (work[date_col] < test_ts) & (target_end >= test_ts)).sum()
     )
@@ -69,6 +78,7 @@ def make_chronological_splits(
         train_df=work.loc[train_mask].sort_values(date_col).reset_index(drop=True),
         val_df=work.loc[val_mask].sort_values(date_col).reset_index(drop=True),
         test_df=work.loc[test_mask].sort_values(date_col).reset_index(drop=True),
+        train_start=train_ts,
         val_start=val_ts,
         test_start=test_ts,
         horizon_days=horizon_days,

@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS public_data.fact_mandi_daily (
     max_price_kg        NUMERIC(10, 2),
     arrival_tonnes      NUMERIC(12, 3),
     market_open_flag    SMALLINT NOT NULL CHECK (market_open_flag IN (0, 1)),
-    source_mode         TEXT NOT NULL CHECK (source_mode IN ('data_gov_api', 'agmarknet_csv')),
+    source_mode         TEXT NOT NULL CHECK (source_mode IN ('data_gov_api', 'agmarknet_csv', 'ceda_api')),
     ingested_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     PRIMARY KEY (trade_date, commodity_name, mandi_name)
 );

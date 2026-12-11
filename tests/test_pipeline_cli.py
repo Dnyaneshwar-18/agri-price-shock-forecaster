@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -299,6 +300,67 @@ class TestPipelineCLI(unittest.TestCase):
             clean_pq = pd.read_parquet(proc_dir / "public_clean.parquet")
             self.assertEqual(set(clean_pq["mandi_name"]), {"Sangli", "Vashi APMC", "Kalaburagi"})
             self.assertTrue(clean_pq["arrival_tonnes"].isna().all())
+
+    def test_ceda_mode_merges_prices_and_quantities_and_auto_cascades(self) -> None:
+        def _fake_ceda_request(method: str, url: str, headers: dict, json: dict | None = None, timeout: int = 30) -> MagicMock:
+            resp = MagicMock()
+            resp.raise_for_status.return_value = None
+            if url.endswith("/agmarknet/commodities"):
+                resp.json.return_value = {"output": {"data": [{"commodity_id": 19, "commodity_name": "Turmeric"}]}}
+            elif url.endswith("/agmarknet/geographies"):
+                resp.json.return_value = {"output": {"data": [{"state_id": 27, "state_name": "Maharashtra"}]}}
+            elif url.endswith("/agmarknet/markets"):
+                resp.json.return_value = {"output": {"data": [{"market_id": 101, "market_name": "Sangli", "state_id": 27}]}}
+            elif url.endswith("/agmarknet/prices"):
+                resp.json.return_value = {
+                    "output": {
+                        "data": [
+                            {
+                                "date": "2026-04-01",
+                                "commodity_name": "Turmeric",
+                                "market_name": "Sangli",
+                                "min_price": 13500,
+                                "modal_price": 14500,
+                                "max_price": 15500,
+                            }
+                        ]
+                    }
+                }
+            elif url.endswith("/agmarknet/quantities"):
+                resp.json.return_value = {"output": {"data": [{"date": "2026-04-01", "quantity": 125.5}]}}
+            else:
+                resp.json.return_value = {}
+            return resp
+
+        with (
+            patch.dict(os.environ, {"CEDA_API_KEY": "test_ceda_key"}, clear=False),
+            patch("v1_public.src.ingest_agmarknet.requests.request", side_effect=_fake_ceda_request),
+        ):
+            res = ingest_agmarknet(mode="ceda", start_date="2026-04-01", end_date="2026-04-02")
+
+        self.assertEqual(len(res.clean_df), 1)
+        row = res.clean_df.iloc[0]
+        self.assertEqual(row["mandi_name"], "Sangli")
+        self.assertAlmostEqual(float(row["modal_price_kg"]), 145.0)
+        self.assertAlmostEqual(float(row["arrival_tonnes"]), 125.5)
+        self.assertEqual(row["source_mode"], "ceda_api")
+
+        # Verify --mode auto cascades: CEDA fails -> data.gov.in fails -> local CSV succeeds
+        with tempfile.TemporaryDirectory() as tmpdir:
+            raw_dir = Path(tmpdir)
+            _write_synthetic_agmarknet_csv(raw_dir / "fallback.csv", days=10)
+            with (
+                patch.dict(
+                    os.environ,
+                    {"CEDA_API_KEY": "bad_key", "DATA_GOV_API_KEY": "bad_key"},
+                    clear=False,
+                ),
+                patch("v1_public.src.ingest_agmarknet.fetch_from_ceda_api", side_effect=RuntimeError("ceda down")),
+                patch("v1_public.src.ingest_agmarknet.fetch_from_data_gov_api", side_effect=requests.ReadTimeout("timeout")),
+            ):
+                auto_res = ingest_agmarknet(mode="auto", csv_dir=raw_dir)
+            self.assertFalse(auto_res.clean_df.empty)
+            self.assertTrue((auto_res.clean_df["source_mode"] == "agmarknet_csv").all())
 
 
 if __name__ == "__main__":

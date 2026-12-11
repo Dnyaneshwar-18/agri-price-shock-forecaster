@@ -46,6 +46,7 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_DATA_GOV_RESOURCE_ID = "9ef84268-d588-465a-a308-a864a43d0070"
 DATA_GOV_BASE_URL = "https://api.data.gov.in/resource/{resource_id}"
+DEFAULT_CEDA_BASE_URL = "https://api.ceda.ashoka.edu.in/v1"
 AGMARKNET_REPORT_URL = "https://agmarknet.gov.in/SearchCmmMdi.aspx"
 HF_PARQUET_URL_TEMPLATE = (
     "https://huggingface.co/datasets/Devapriyaraja/mandi-india-daily-prices-2001-2026/"
@@ -404,6 +405,149 @@ def fetch_from_huggingface_archive(
     return combined
 
 
+def _extract_ceda_items(payload: object) -> list[dict]:
+    """Extract list payloads across common CEDA JSON response wrappers."""
+    if isinstance(payload, list):
+        return [item for item in payload if isinstance(item, dict)]
+    if isinstance(payload, dict):
+        output = payload.get("output")
+        if isinstance(output, dict) and isinstance(output.get("data"), list):
+            return [item for item in output["data"] if isinstance(item, dict)]
+        for key in ("data", "records", "commodities", "markets", "geographies", "prices", "quantities"):
+            val = payload.get(key)
+            if isinstance(val, list):
+                return [item for item in val if isinstance(item, dict)]
+    return []
+
+
+def _ceda_post_or_get_json(
+    method: str,
+    url: str,
+    headers: dict[str, str],
+    json_body: dict | None = None,
+    timeout_sec: int = 30,
+) -> list[dict]:
+    resp = requests.request(method, url, headers=headers, json=json_body, timeout=timeout_sec)
+    resp.raise_for_status()
+    return _extract_ceda_items(resp.json())
+
+
+def fetch_from_ceda_api(
+    api_key: str | None = None,
+    base_url: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    timeout_sec: int = 30,
+) -> pd.DataFrame:
+    """Fetch daily prices & arrival quantities from CEDA Ashoka Agmarknet v1 API."""
+    key = (api_key or os.getenv("CEDA_API_KEY", "")).strip()
+    if not key or key == "your_free_ceda_api_key_here":
+        raise RuntimeError(
+            "CEDA_API_KEY is not configured. Add it to .env or use --mode auto/csv."
+        )
+
+    root = (base_url or os.getenv("CEDA_BASE_URL", DEFAULT_CEDA_BASE_URL)).rstrip("/")
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "x-api-key": key,
+        "Authorization": f"Bearer {key}",
+    }
+
+    end_dt = pd.Timestamp(end_date).normalize() if end_date else pd.Timestamp.today().normalize()
+    start_dt = pd.Timestamp(start_date).normalize() if start_date else (end_dt - pd.Timedelta(days=365))
+    start_str, end_str = str(start_dt.date()), str(end_dt.date())
+
+    # 1. Resolve target commodity IDs
+    comm_items = _ceda_post_or_get_json("GET", f"{root}/agmarknet/commodities", headers, timeout_sec=timeout_sec)
+    target_commodities: list[tuple[object, str]] = []
+    for item in comm_items:
+        c_name = item.get("commodity_name") or item.get("commodity") or item.get("name")
+        c_id = item.get("commodity_id") or item.get("id")
+        if c_id is not None and canonicalize_commodity(c_name) is not None:
+            target_commodities.append((c_id, str(c_name)))
+
+    if not target_commodities:
+        return pd.DataFrame()
+
+    # 2. Resolve target state IDs (MH, TG, TN, KA) and target market IDs
+    target_states = {"maharashtra", "telangana", "tamil nadu", "karnataka"}
+    geo_items = _ceda_post_or_get_json("GET", f"{root}/agmarknet/geographies", headers, timeout_sec=timeout_sec)
+    state_ids = [
+        g.get("state_id") or g.get("id")
+        for g in geo_items
+        if _normalize_text(g.get("state_name") or g.get("state") or g.get("name")) in target_states
+        and (g.get("state_id") or g.get("id")) is not None
+    ]
+    unique_state_ids = list(dict.fromkeys(state_ids))
+
+    # 3. Query prices & arrival quantities per target commodity and resolved market
+    combined_rows: list[dict] = []
+    for comm_id, comm_label in target_commodities:
+        market_items = _ceda_post_or_get_json(
+            "POST",
+            f"{root}/agmarknet/markets",
+            headers,
+            json_body={"commodity_id": comm_id, "state_id": unique_state_ids} if unique_state_ids else {"commodity_id": comm_id},
+            timeout_sec=timeout_sec,
+        )
+        matched_markets = [
+            m
+            for m in market_items
+            if canonicalize_mandi(m.get("market_name") or m.get("market") or m.get("name")) is not None
+        ]
+        for m in matched_markets:
+            m_id = m.get("market_id") or m.get("id")
+            m_name = m.get("market_name") or m.get("market") or m.get("name")
+            s_id = m.get("state_id")
+            d_id = m.get("district_id")
+            query_payload: dict[str, object] = {
+                "commodity_id": comm_id,
+                "market_id": m_id,
+                "start_date": start_str,
+                "end_date": end_str,
+            }
+            if s_id is not None:
+                query_payload["state_id"] = s_id
+            if d_id is not None:
+                query_payload["district_id"] = d_id
+
+            price_rows = _ceda_post_or_get_json(
+                "POST", f"{root}/agmarknet/prices", headers, json_body=query_payload, timeout_sec=timeout_sec
+            )
+            qty_rows = _ceda_post_or_get_json(
+                "POST", f"{root}/agmarknet/quantities", headers, json_body=query_payload, timeout_sec=timeout_sec
+            )
+
+            qty_by_date: dict[str, float] = {}
+            for q in qty_rows:
+                q_date = str(q.get("date") or q.get("arrival_date") or q.get("trade_date") or "")[:10]
+                q_val = q.get("quantity") or q.get("arrivals") or q.get("arrival_tonnes")
+                if q_date and q_val is not None:
+                    qty_by_date[q_date] = float(q_val)
+
+            for p in price_rows:
+                p_date = str(p.get("date") or p.get("arrival_date") or p.get("trade_date") or "")[:10]
+                if not p_date:
+                    continue
+                combined_rows.append(
+                    {
+                        "trade_date": p_date,
+                        "commodity_raw": p.get("commodity_name") or p.get("commodity") or comm_label,
+                        "mandi_raw": p.get("market_name") or p.get("market") or m_name,
+                        "min_price": p.get("min_price") if p.get("min_price") is not None else p.get("min"),
+                        "modal_price": p.get("modal_price") if p.get("modal_price") is not None else p.get("modal"),
+                        "max_price": p.get("max_price") if p.get("max_price") is not None else p.get("max"),
+                        "arrival_tonnes": qty_by_date.get(p_date, p.get("arrivals")),
+                        "source_mode": "ceda_api",
+                    }
+                )
+
+    if not combined_rows:
+        return pd.DataFrame()
+    return pd.DataFrame(combined_rows)
+
+
 def sync_downloads_to_raw(
     downloads_dir: Path | str | None = None,
     raw_dir: Path | str | None = None,
@@ -672,12 +816,14 @@ def ingest_agmarknet(
     mode: str | None = None,
     price_unit: str = "quintal",
     years: Iterable[int] | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
 ) -> IngestionResult:
-    """Run dual/multi-source ingestion supporting 'csv', 'api', 'web', 'hf', 'both', or auto."""
+    """Run ingestion supporting 'csv', 'api', 'web', 'hf', 'ceda', 'both', or 'auto' cascade."""
     _load_project_env()
 
     resolved_mode = (mode or ("auto" if prefer_api else "csv")).strip().lower()
-    if resolved_mode not in {"csv", "api", "web", "hf", "both", "auto"}:
+    if resolved_mode not in {"csv", "api", "web", "hf", "ceda", "both", "auto"}:
         raise ValueError(f"Unsupported ingestion mode: {resolved_mode}")
 
     if resolved_mode == "csv":
@@ -687,6 +833,11 @@ def ingest_agmarknet(
 
     if resolved_mode == "api":
         return normalize_and_clean_agmarknet(fetch_from_data_gov_api(), price_unit=price_unit)
+
+    if resolved_mode == "ceda":
+        return normalize_and_clean_agmarknet(
+            fetch_from_ceda_api(start_date=start_date, end_date=end_date), price_unit=price_unit
+        )
 
     if resolved_mode == "hf":
         target_raw_dir = Path(csv_dir or os.getenv("AGMARKNET_CSV_DIR", RAW_DATA_DIR))
@@ -719,9 +870,15 @@ def ingest_agmarknet(
             logger.warning("data.gov.in API pull skipped/failed (%s); keeping local CSV records.", exc)
         return _merge_ingestion_results(csv_res, api_res)
 
-    # Legacy 'auto' behavior: try API if key configured, else fallback to local CSV
+    # 'auto' cascade: CEDA API -> data.gov.in API -> local CSV fallback
     raw_df = pd.DataFrame()
-    if os.getenv("DATA_GOV_API_KEY", "").strip() not in ("", "your_free_data_gov_in_api_key_here"):
+    if os.getenv("CEDA_API_KEY", "").strip() not in ("", "your_free_ceda_api_key_here"):
+        try:
+            raw_df = fetch_from_ceda_api(start_date=start_date, end_date=end_date)
+        except (requests.RequestException, ValueError, RuntimeError) as exc:
+            logger.warning("CEDA API pull failed (%s); trying data.gov.in / local CSVs.", exc)
+
+    if raw_df.empty and os.getenv("DATA_GOV_API_KEY", "").strip() not in ("", "your_free_data_gov_in_api_key_here"):
         try:
             raw_df = fetch_from_data_gov_api()
         except (requests.RequestException, ValueError, RuntimeError) as exc:
@@ -852,10 +1009,12 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--mode",
-        choices=("csv", "api", "web", "hf", "both"),
+        choices=("csv", "api", "web", "hf", "ceda", "auto", "both"),
         default="csv",
-        help="Ingestion source: local CSVs, data.gov.in API, Agmarknet web probe, HuggingFace historical Parquet, or both.",
+        help="Ingestion source: csv, api, web, hf, ceda, auto (CEDA->data.gov.in->csv), or both.",
     )
+    parser.add_argument("--start-date", type=str, default=None, help="Optional YYYY-MM-DD start date (used by --mode ceda/auto).")
+    parser.add_argument("--end-date", type=str, default=None, help="Optional YYYY-MM-DD end date (used by --mode ceda/auto).")
     parser.add_argument(
         "--years",
         type=int,
@@ -899,6 +1058,8 @@ def main(argv: list[str] | None = None) -> int:
         csv_dir=args.csv_dir,
         price_unit=args.price_unit,
         years=args.years,
+        start_date=args.start_date,
+        end_date=args.end_date,
     )
     logger.info(
         "Ingestion summary (mode=%s): %d clean rows | %d quarantined rows | %d unmatched mandi strings.",
