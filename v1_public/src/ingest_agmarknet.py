@@ -15,6 +15,7 @@ Enforces:
 from __future__ import annotations
 
 import argparse
+import io
 import logging
 import os
 import shutil
@@ -46,6 +47,11 @@ logger = logging.getLogger(__name__)
 DEFAULT_DATA_GOV_RESOURCE_ID = "9ef84268-d588-465a-a308-a864a43d0070"
 DATA_GOV_BASE_URL = "https://api.data.gov.in/resource/{resource_id}"
 AGMARKNET_REPORT_URL = "https://agmarknet.gov.in/SearchCmmMdi.aspx"
+HF_PARQUET_URL_TEMPLATE = (
+    "https://huggingface.co/datasets/Devapriyaraja/mandi-india-daily-prices-2001-2026/"
+    "resolve/main/data/mandi_daily_by_year/mandi_daily_{year}.parquet"
+)
+DEFAULT_HF_YEARS: tuple[int, ...] = (2021, 2022, 2023, 2024, 2025, 2026)
 
 
 class AgmarknetWebBlockedError(RuntimeError):
@@ -360,6 +366,44 @@ def fetch_from_agmarknet_web(timeout_sec: int = 15) -> pd.DataFrame:
     return df
 
 
+def fetch_from_huggingface_archive(
+    years: Iterable[int] = DEFAULT_HF_YEARS,
+    save_csv_path: Path | str | None = RAW_DATA_DIR / "hf_agmarknet_historical.csv",
+    timeout_sec: int = 90,
+) -> pd.DataFrame:
+    """Stream yearly Parquet archives from HuggingFace and filter to target commodities/mandis."""
+    wanted_cols = ["Arrival_Date", "Market", "Commodity", "Variety", "Min_Price", "Max_Price", "Modal_Price"]
+    filtered_parts: list[pd.DataFrame] = []
+
+    for year in years:
+        url = HF_PARQUET_URL_TEMPLATE.format(year=int(year))
+        logger.info("Fetching HuggingFace historical Agmarknet Parquet for %s...", year)
+        resp = requests.get(url, timeout=timeout_sec)
+        resp.raise_for_status()
+
+        year_df = pd.read_parquet(io.BytesIO(resp.content), columns=wanted_cols)
+        comm_ok = year_df["Commodity"].map(canonicalize_commodity).notna()
+        mandi_ok = year_df["Market"].map(canonicalize_mandi).notna()
+        subset = year_df.loc[comm_ok & mandi_ok].copy()
+        logger.info("Year %s: %d total rows -> %d target mandi rows.", year, len(year_df), len(subset))
+        if not subset.empty:
+            filtered_parts.append(subset)
+
+    if not filtered_parts:
+        return pd.DataFrame()
+
+    combined = pd.concat(filtered_parts, ignore_index=True)
+    combined["source_mode"] = "agmarknet_csv"
+
+    if save_csv_path is not None:
+        out_path = Path(save_csv_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        combined.to_csv(out_path, index=False)
+        logger.info("Saved filtered historical CSV (%d rows) -> %s", len(combined), out_path)
+
+    return combined
+
+
 def sync_downloads_to_raw(
     downloads_dir: Path | str | None = None,
     raw_dir: Path | str | None = None,
@@ -627,12 +671,13 @@ def ingest_agmarknet(
     csv_dir: Path | str | None = None,
     mode: str | None = None,
     price_unit: str = "quintal",
+    years: Iterable[int] | None = None,
 ) -> IngestionResult:
-    """Run dual-source ingestion supporting 'csv', 'api', 'web', 'both', or auto-fallback."""
+    """Run dual/multi-source ingestion supporting 'csv', 'api', 'web', 'hf', 'both', or auto."""
     _load_project_env()
 
     resolved_mode = (mode or ("auto" if prefer_api else "csv")).strip().lower()
-    if resolved_mode not in {"csv", "api", "web", "both", "auto"}:
+    if resolved_mode not in {"csv", "api", "web", "hf", "both", "auto"}:
         raise ValueError(f"Unsupported ingestion mode: {resolved_mode}")
 
     if resolved_mode == "csv":
@@ -642,6 +687,14 @@ def ingest_agmarknet(
 
     if resolved_mode == "api":
         return normalize_and_clean_agmarknet(fetch_from_data_gov_api(), price_unit=price_unit)
+
+    if resolved_mode == "hf":
+        target_raw_dir = Path(csv_dir or os.getenv("AGMARKNET_CSV_DIR", RAW_DATA_DIR))
+        hf_df = fetch_from_huggingface_archive(
+            years=tuple(years) if years is not None else DEFAULT_HF_YEARS,
+            save_csv_path=target_raw_dir / "hf_agmarknet_historical.csv",
+        )
+        return normalize_and_clean_agmarknet(hf_df, price_unit=price_unit)
 
     if resolved_mode == "web":
         try:
@@ -799,9 +852,16 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--mode",
-        choices=("csv", "api", "web", "both"),
+        choices=("csv", "api", "web", "hf", "both"),
         default="csv",
-        help="Ingestion source mode: local CSVs, data.gov.in API, Agmarknet web probe, or both merged.",
+        help="Ingestion source: local CSVs, data.gov.in API, Agmarknet web probe, HuggingFace historical Parquet, or both.",
+    )
+    parser.add_argument(
+        "--years",
+        type=int,
+        nargs="+",
+        default=list(DEFAULT_HF_YEARS),
+        help="Years to fetch when --mode hf is selected (default: 2021..2026).",
     )
     parser.add_argument("--csv-dir", type=Path, default=None, help="Directory with raw Agmarknet CSV/XLS/XLSX files.")
     parser.add_argument(
@@ -834,7 +894,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.sync_downloads:
         sync_downloads_to_raw(downloads_dir=args.downloads_dir, raw_dir=args.csv_dir)
 
-    result = ingest_agmarknet(mode=args.mode, csv_dir=args.csv_dir, price_unit=args.price_unit)
+    result = ingest_agmarknet(
+        mode=args.mode,
+        csv_dir=args.csv_dir,
+        price_unit=args.price_unit,
+        years=args.years,
+    )
     logger.info(
         "Ingestion summary (mode=%s): %d clean rows | %d quarantined rows | %d unmatched mandi strings.",
         args.mode,

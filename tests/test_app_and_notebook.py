@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from streamlit.testing.v1 import AppTest
 
@@ -30,13 +32,34 @@ class TestAppAndNotebook(unittest.TestCase):
         self.assertNotIn("private/", code_source)
         self.assertNotIn("private_signals", code_source)
 
-    def test_streamlit_app_renders_cleanly_in_synthetic_demo_mode(self) -> None:
+    def test_streamlit_app_renders_cleanly_in_current_mode(self) -> None:
         self.assertTrue(APP_PATH.exists(), "Expected v1_public/app.py to exist")
         at = AppTest.from_file(str(APP_PATH))
         at.run(timeout=30)
         self.assertFalse(at.exception, f"Streamlit app raised exception: {at.exception}")
         warnings_text = " ".join(w.value for w in at.warning)
-        self.assertIn("SYNTHETIC DEMO MODE", warnings_text)
+        success_text = " ".join(s.value for s in at.success)
+        self.assertTrue(
+            "SYNTHETIC DEMO MODE" in warnings_text
+            or "Loaded verified public Agmarknet artifact" in success_text
+        )
+
+    def test_streamlit_app_synthetic_demo_badge_when_artifacts_absent(self) -> None:
+        with tempfile.TemporaryDirectory() as empty_dir:
+            empty_path = Path(empty_dir)
+            with (
+                patch("v1_public.config.PROCESSED_DATA_DIR", empty_path),
+                patch("v1_public.config.ARTIFACTS_DIR", empty_path),
+            ):
+                import streamlit as st
+
+                st.cache_data.clear()
+                st.cache_resource.clear()
+                at = AppTest.from_file(str(APP_PATH))
+                at.run(timeout=30)
+            self.assertFalse(at.exception, f"Streamlit demo fallback raised exception: {at.exception}")
+            warnings_text = " ".join(w.value for w in at.warning)
+            self.assertIn("SYNTHETIC DEMO MODE", warnings_text)
 
 
 if __name__ == "__main__":

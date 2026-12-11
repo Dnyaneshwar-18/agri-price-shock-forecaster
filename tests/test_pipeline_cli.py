@@ -225,6 +225,81 @@ class TestPipelineCLI(unittest.TestCase):
             self.assertIn("Kalaburagi", buf_timeout.getvalue())
             self.assertTrue(res_timeout.clean_df.empty)
 
+    def test_hf_mode_filters_and_saves_historical_csv(self) -> None:
+        sample_parquet_df = pd.DataFrame(
+            [
+                {
+                    "Arrival_Date": "2026-04-10",
+                    "Market": "Sangli APMC",
+                    "Commodity": "Turmeric",
+                    "Variety": "Finger",
+                    "Min_Price": 13500.0,
+                    "Max_Price": 15500.0,
+                    "Modal_Price": 14500.0,
+                },
+                {
+                    "Arrival_Date": "2026-04-10",
+                    "Market": "Mumbai APMC",
+                    "Commodity": "Arhar Dal (Tur Dal)",
+                    "Variety": "Desi",
+                    "Min_Price": 10000.0,
+                    "Max_Price": 11200.0,
+                    "Modal_Price": 10600.0,
+                },
+                {
+                    "Arrival_Date": "2026-04-10",
+                    "Market": "Kalburgi",
+                    "Commodity": "Arhar (Tur/Red Gram)(Whole)",
+                    "Variety": "Red",
+                    "Min_Price": 9400.0,
+                    "Max_Price": 10200.0,
+                    "Modal_Price": 9800.0,
+                },
+                # Non-target row must be filtered out before saving CSV
+                {
+                    "Arrival_Date": "2026-04-10",
+                    "Market": "Delhi",
+                    "Commodity": "Wheat",
+                    "Variety": "Dara",
+                    "Min_Price": 2400.0,
+                    "Max_Price": 2600.0,
+                    "Modal_Price": 2500.0,
+                },
+            ]
+        )
+        parquet_bytes = sample_parquet_df.to_parquet(index=False)
+        mock_resp = MagicMock()
+        mock_resp.content = parquet_bytes
+        mock_resp.raise_for_status.return_value = None
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            raw_dir = tmp / "raw"
+            proc_dir = tmp / "processed"
+            with patch("v1_public.src.ingest_agmarknet.requests.get", return_value=mock_resp):
+                rc = ingest_main(
+                    [
+                        "--mode",
+                        "hf",
+                        "--years",
+                        "2026",
+                        "--csv-dir",
+                        str(raw_dir),
+                        "--processed-dir",
+                        str(proc_dir),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            saved_csv = raw_dir / "hf_agmarknet_historical.csv"
+            self.assertTrue(saved_csv.exists())
+            raw_saved = pd.read_csv(saved_csv)
+            self.assertEqual(len(raw_saved), 3)
+            self.assertNotIn("Wheat", set(raw_saved["Commodity"]))
+
+            clean_pq = pd.read_parquet(proc_dir / "public_clean.parquet")
+            self.assertEqual(set(clean_pq["mandi_name"]), {"Sangli", "Vashi APMC", "Kalaburagi"})
+            self.assertTrue(clean_pq["arrival_tonnes"].isna().all())
+
 
 if __name__ == "__main__":
     unittest.main()

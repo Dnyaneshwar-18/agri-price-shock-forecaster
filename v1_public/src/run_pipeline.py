@@ -33,7 +33,8 @@ logger = logging.getLogger(__name__)
 
 
 def resolve_split_dates(
-    featured_df: pd.DataFrame,
+    series_df: pd.DataFrame,
+    horizon_days: int = 7,
     val_start: str | None = None,
     test_start: str | None = None,
 ) -> tuple[pd.Timestamp, pd.Timestamp]:
@@ -45,13 +46,18 @@ def resolve_split_dates(
             raise ValueError(f"val_start ({val_ts.date()}) must precede test_start ({test_ts.date()}).")
         return val_ts, test_ts
 
+    target_col = f"target_log_ret_{horizon_days}d"
+    valid_mask = series_df["market_open_flag"] == 1
+    if target_col in series_df.columns:
+        valid_mask &= series_df[target_col].notna() & series_df["anchor_modal_kg"].notna()
+
     open_dates = sorted(
-        pd.to_datetime(featured_df.loc[featured_df["market_open_flag"] == 1, "trade_date"])
+        pd.to_datetime(series_df.loc[valid_mask, "trade_date"])
         .dt.normalize()
         .unique()
     )
     if len(open_dates) < 30:
-        raise ValueError(f"Insufficient open market dates ({len(open_dates)}) to infer split cutoffs.")
+        raise ValueError(f"Insufficient valid target dates ({len(open_dates)}) to infer split cutoffs.")
 
     auto_val = pd.Timestamp(open_dates[int(0.70 * len(open_dates))]).normalize()
     auto_test = pd.Timestamp(open_dates[int(0.85 * len(open_dates))]).normalize()
@@ -116,38 +122,52 @@ def run_pipeline(
     featured_df.to_parquet(featured_file, index=False)
     logger.info("Saved causal featured table (%d rows) -> %s", len(featured_df), featured_file)
 
-    val_ts, test_ts = resolve_split_dates(featured_df, val_start=val_start, test_start=test_start)
-    logger.info(
-        "Resolved chronological split cutoffs: val_start=%s | test_start=%s | refit_on_val_before_test=%s",
-        val_ts.date(),
-        test_ts.date(),
-        refit_on_val_before_test,
-    )
-
     viability_lookup = {
         (str(r["commodity_name"]), str(r["mandi_name"])): bool(r["is_viable"])
         for _, r in ingestion.viability_df.iterrows()
     }
 
     trained_results = []
+    split_records: list[tuple[pd.Timestamp, pd.Timestamp]] = []
     for commodity, mandis in ACTIVE_COMMODITY_MANDIS.items():
         for mandi in mandis:
             if not viability_lookup.get((commodity, mandi), False):
                 logger.warning("Skipping (%s, %s): failed 15%% open-day viability gate.", commodity, mandi)
                 continue
+            series_df = featured_df[
+                (featured_df["commodity_name"] == commodity)
+                & (featured_df["mandi_name"] == mandi)
+            ]
             for horizon in horizons:
-                res = train_single_series(
-                    featured_df=featured_df,
-                    commodity_name=commodity,
-                    mandi_name=mandi,
-                    horizon_days=horizon,
-                    val_start=val_ts,
-                    test_start=test_ts,
-                    refit_on_val_before_test=refit_on_val_before_test,
-                    min_train_days=min_train_days,
-                    output_dir=output_dir,
-                )
+                try:
+                    val_ts, test_ts = resolve_split_dates(
+                        series_df, horizon_days=horizon, val_start=val_start, test_start=test_start
+                    )
+                    logger.info(
+                        "Training (%s, %s, %dd) | val_start=%s | test_start=%s | refit_on_val_before_test=%s",
+                        commodity,
+                        mandi,
+                        horizon,
+                        val_ts.date(),
+                        test_ts.date(),
+                        refit_on_val_before_test,
+                    )
+                    res = train_single_series(
+                        featured_df=featured_df,
+                        commodity_name=commodity,
+                        mandi_name=mandi,
+                        horizon_days=horizon,
+                        val_start=val_ts,
+                        test_start=test_ts,
+                        refit_on_val_before_test=refit_on_val_before_test,
+                        min_train_days=min_train_days,
+                        output_dir=output_dir,
+                    )
+                except ValueError as exc:
+                    logger.warning("Skipping (%s, %s, %dd): %s", commodity, mandi, horizon, exc)
+                    continue
                 trained_results.append(res)
+                split_records.append((val_ts, test_ts))
 
     if not trained_results:
         raise RuntimeError("No viable active (commodity, mandi) series were trained.")
@@ -172,7 +192,7 @@ def run_pipeline(
             "test_persistence_mae_kg": r.test_metrics["persistence"]["mae_kg"],
             "test_seasonal_naive_mae_kg": r.test_metrics["seasonal_naive"]["mae_kg"],
         }
-        for r in trained_results
+        for r, (val_ts, test_ts) in zip(trained_results, split_records, strict=True)
     ]
     summary_df = pd.DataFrame(summary_rows)
     summary_file = out_path / "benchmark_summary.csv"
