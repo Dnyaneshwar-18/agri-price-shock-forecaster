@@ -1,4 +1,4 @@
-# Technical & Interview Reference Guide
+# Technical Reference Guide
 
 This guide connects every **simple, everyday English label** in the public dashboard ([v1_public/app.py](../v1_public/app.py)) to its **exact data-science term, formula, and source module**, explains how **zero data leakage** is enforced and verified, and gives ready-to-speak answers for buyers, traders, and technical interviewers.
 
@@ -42,7 +42,7 @@ This guide connects every **simple, everyday English label** in the public dashb
 
 ---
 
-## 2. Zero Data Leakage Proof
+## 2. Data Leakage Handling
 
 Data leakage happens when a model accidentally peeks at future prices or future arrivals during training, preprocessing, or feature construction. This project blocks leakage across **five independent layers**:
 
@@ -66,7 +66,7 @@ Data leakage happens when a model accidentally peeks at future prices or future 
 
 ---
 
-## 3. Interview & Buyer Talking Points
+## 3. Buyer Talking Points
 
 ### For Agricultural Buyers, Traders & Procurement Teams
 - **What does this tool do in one sentence?**
@@ -76,7 +76,7 @@ Data leakage happens when a model accidentally peeks at future prices or future 
 - **How do I know past results aren't cherry-picked or faked?**
   > "Every date shown is strictly out-of-sample, closed holidays are never faked into synthetic prices (`market_open_flag = 0`), and anyone can log a new forecast into **Saved Predictions** today and watch the dashboard automatically score the true miss once that future market date settles."
 
-### For Technical & Data Science Interviewers
+### For Technical & Data Science View
 - **Why train on forward log-returns (`ln(P_{t+H} / P_{t-1})`) instead of raw `₹/Kg` prices?**
   > "Tree models like LightGBM cannot extrapolate above historical price ceilings. Predicting forward log-returns (or optional rupee deltas `target_delta_kg_{H}d`) makes targets stationary across multi-year commodity inflation regimes and reconstructs cleanly via `P_{t-1} * exp(y_hat)`."
 - **What happened in your sliding-window ablation (`2021` vs `2022` vs `2023` start dates), and how did you iterate?**
