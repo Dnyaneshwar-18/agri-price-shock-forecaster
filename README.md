@@ -9,7 +9,7 @@
 1. **`v1_public/` (Public Portfolio & Streamlit Community Cloud App)**
    - **Real Data Scope:** Trained and evaluated on real historical Agmarknet / CEDA records (`2021-01-01` through `2026-04-20`, `6,191` settled open-market observations across `7` active commodity × mandi series).
    - **Features Used:** Driven **strictly** by historical mandi modal/min/max prices (`₹/Kg`), arrival volumes (`tonnes`), calendar seasonality, Vashi APMC terminal spreads, and leave-one-out peer producing-hub signals—**not** external weather forecasts or macro inflation feeds.
-   - **Zero Data Leakage:** All features apply `.shift(1)` before rolling/ffill calculations; chronological Train / Validation / Test splits purge horizon overlap (`origin + H < next_split_start`, `refit_on_val_before_test=False`).
+   - **Data Leakage Handling:** All features apply `.shift(1)` before rolling/ffill calculations; chronological Train / Validation / Test splits purge horizon overlap (`origin + H < next_split_start`, `refit_on_val_before_test=False`).
    - **Honest Champion/Baseline Routing:** Automatically selects LightGBM where it beats the Persistence baseline on held-out Test MAE (`4/14` series) and transparently falls back to Persistence where steady pricing wins (`10/14` series).
      
 ---
