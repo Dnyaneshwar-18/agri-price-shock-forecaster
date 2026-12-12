@@ -11,9 +11,7 @@
    - **Features Used:** Driven **strictly** by historical mandi modal/min/max prices (`₹/Kg`), arrival volumes (`tonnes`), calendar seasonality, Vashi APMC terminal spreads, and leave-one-out peer producing-hub signals—**not** external weather forecasts or macro inflation feeds.
    - **Zero Data Leakage:** All features apply `.shift(1)` before rolling/ffill calculations; chronological Train / Validation / Test splits purge horizon overlap (`origin + H < next_split_start`, `refit_on_val_before_test=False`).
    - **Honest Champion/Baseline Routing:** Automatically selects LightGBM where it beats the Persistence baseline on held-out Test MAE (`4/14` series) and transparently falls back to Persistence where steady pricing wins (`10/14` series).
-2. **`private/` (Local-Only Trading Engine — Strictly Gitignored)**
-   - Proprietary external signals (point-in-time district weather anomalies, crop insurance statistics, RSS news, trade/FX parity, and landed-cost thresholds) remain strictly local in `.gitignore` and never enter `v1_public/`.
-
+     
 ---
 
 ## Verified Held-Out Test Benchmarks (`v1_public/artifacts/benchmark_summary.csv`)
@@ -68,4 +66,4 @@ All metrics below are computed strictly out-of-sample (`refit_on_val_before_test
    pytest -v tests/
    ```
 
-See [PROJECT_DECISION_LOG.md](PROJECT_DECISION_LOG.md) and [docs/TECHNICAL_AND_INTERVIEW_GUIDE.md](docs/TECHNICAL_AND_INTERVIEW_GUIDE.md) for architecture decisions, feature definitions, and leakage verification details.
+
