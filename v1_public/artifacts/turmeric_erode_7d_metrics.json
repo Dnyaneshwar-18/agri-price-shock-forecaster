@@ -2,12 +2,15 @@
   "commodity_name": "Turmeric",
   "mandi_name": "Erode",
   "horizon_days": 7,
+  "target_mode": "log_return",
+  "train_start": null,
   "val_start": "2023-02-07",
   "test_start": "2024-01-30",
   "purged_train_rows": 5,
   "purged_val_rows": 3,
   "refit_on_val_before_test": false,
   "best_params": {
+    "objective": "regression",
     "n_estimators": 160,
     "learning_rate": 0.04,
     "max_depth": 4,
@@ -18,49 +21,49 @@
     "reg_alpha": 0.5,
     "reg_lambda": 2.0
   },
-  "cv_mean_mae_kg": 2.1541,
+  "cv_mean_mae_kg": 2.256,
   "val_metrics": {
     "lightgbm": {
-      "mae_kg": 3.6772,
-      "rmse_kg": 6.5421,
-      "mape_pct": 4.3469,
-      "directional_acc": 0.4923,
+      "mae_kg": 3.1969,
+      "rmse_kg": 6.1516,
+      "mape_pct": 3.5451,
+      "directional_acc": 0.6,
       "n_obs": 65
     },
     "persistence": {
-      "mae_kg": 3.0462,
-      "rmse_kg": 6.1363,
-      "mape_pct": 3.3901,
+      "mae_kg": 3.0451,
+      "rmse_kg": 6.1358,
+      "mape_pct": 3.3891,
       "directional_acc": 0.0,
       "n_obs": 65
     },
     "seasonal_naive": {
       "mae_kg": 29.6466,
-      "rmse_kg": 33.269,
-      "mape_pct": 31.2609,
+      "rmse_kg": 33.2692,
+      "mape_pct": 31.2607,
       "directional_acc": 0.4154,
       "n_obs": 65
     }
   },
   "test_metrics": {
     "lightgbm": {
-      "mae_kg": 7.6149,
-      "rmse_kg": 9.7819,
-      "mape_pct": 5.4421,
+      "mae_kg": 7.2071,
+      "rmse_kg": 9.4925,
+      "mape_pct": 5.1538,
       "directional_acc": 0.6176,
       "n_obs": 68
     },
     "persistence": {
-      "mae_kg": 7.2703,
-      "rmse_kg": 9.5134,
-      "mape_pct": 5.2411,
+      "mae_kg": 7.2713,
+      "rmse_kg": 9.5137,
+      "mape_pct": 5.2419,
       "directional_acc": 0.0,
       "n_obs": 68
     },
     "seasonal_naive": {
-      "mae_kg": 79.1571,
-      "rmse_kg": 80.1085,
-      "mape_pct": 56.5209,
+      "mae_kg": 79.1549,
+      "rmse_kg": 80.1063,
+      "mape_pct": 56.5195,
       "directional_acc": 0.5147,
       "n_obs": 68
     }

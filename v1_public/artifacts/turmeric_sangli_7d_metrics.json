@@ -2,12 +2,15 @@
   "commodity_name": "Turmeric",
   "mandi_name": "Sangli",
   "horizon_days": 7,
+  "target_mode": "log_return",
+  "train_start": null,
   "val_start": "2023-05-29",
   "test_start": "2024-07-01",
   "purged_train_rows": 5,
   "purged_val_rows": 1,
   "refit_on_val_before_test": false,
   "best_params": {
+    "objective": "regression",
     "n_estimators": 120,
     "learning_rate": 0.05,
     "max_depth": 3,
@@ -18,12 +21,12 @@
     "reg_alpha": 0.1,
     "reg_lambda": 1.0
   },
-  "cv_mean_mae_kg": 11.9314,
+  "cv_mean_mae_kg": 11.4606,
   "val_metrics": {
     "lightgbm": {
-      "mae_kg": 25.8111,
-      "rmse_kg": 55.0851,
-      "mape_pct": 13.0189,
+      "mae_kg": 25.5896,
+      "rmse_kg": 54.1172,
+      "mape_pct": 13.0042,
       "directional_acc": 0.4792,
       "n_obs": 48
     },
@@ -44,10 +47,10 @@
   },
   "test_metrics": {
     "lightgbm": {
-      "mae_kg": 12.3838,
-      "rmse_kg": 18.1946,
-      "mape_pct": 8.6024,
-      "directional_acc": 0.6739,
+      "mae_kg": 11.988,
+      "rmse_kg": 17.2794,
+      "mape_pct": 8.2547,
+      "directional_acc": 0.587,
       "n_obs": 50
     },
     "persistence": {

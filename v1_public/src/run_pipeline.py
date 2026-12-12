@@ -21,7 +21,7 @@ from v1_public.config import (
     PROCESSED_DATA_DIR,
 )
 from v1_public.src.calendar_align import align_daily_calendar
-from v1_public.src.features import build_features
+from v1_public.src.features import TARGET_MODES, build_features
 from v1_public.src.ingest_agmarknet import (
     ingest_agmarknet,
     save_processed_ingestion,
@@ -109,6 +109,7 @@ def run_pipeline(
     processed_dir: Path | str = PROCESSED_DATA_DIR,
     output_dir: Path | str = ARTIFACTS_DIR,
     benchmark_name: str = "benchmark_summary.csv",
+    target_mode: str = "log_return",
 ) -> dict[str, pd.DataFrame]:
     """Execute full public pipeline and return summary DataFrames."""
     ingestion = ingest_agmarknet(mode=mode, csv_dir=csv_dir, price_unit=price_unit)
@@ -173,6 +174,7 @@ def run_pipeline(
                         refit_on_val_before_test=refit_on_val_before_test,
                         min_train_days=min_train_days,
                         output_dir=output_dir,
+                        target_mode=target_mode,
                     )
                 except ValueError as exc:
                     logger.warning("Skipping (%s, %s, %dd): %s", commodity, mandi, horizon, exc)
@@ -193,6 +195,7 @@ def run_pipeline(
             "commodity": r.commodity_name,
             "mandi": r.mandi_name,
             "horizon_days": r.horizon_days,
+            "target_mode": r.target_mode,
             "train_start": r.train_start or "earliest",
             "val_start": str(val_ts.date()),
             "test_start": str(test_ts.date()),
@@ -240,6 +243,7 @@ def _build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--processed-dir", type=Path, default=PROCESSED_DATA_DIR)
     parser.add_argument("--output-dir", type=Path, default=ARTIFACTS_DIR)
     parser.add_argument("--benchmark-name", type=str, default="benchmark_summary.csv")
+    parser.add_argument("--target-mode", choices=TARGET_MODES, default="log_return")
     return parser
 
 
@@ -260,6 +264,7 @@ def main(argv: list[str] | None = None) -> int:
         processed_dir=args.processed_dir,
         output_dir=args.output_dir,
         benchmark_name=args.benchmark_name,
+        target_mode=args.target_mode,
     )
     return 0
 

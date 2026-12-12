@@ -174,6 +174,41 @@ class TestTrainAndExplain(unittest.TestCase):
         self.assertEqual(empty_m["n_obs"], 0)
         self.assertTrue(np.isnan(empty_m["mae_kg"]))
 
+    def test_delta_kg_target_mode_and_shap_additivity(self) -> None:
+        clean = _make_long_synthetic_clean_df(days=480)
+        featured = build_features(align_daily_calendar(clean), horizons=(7, 14))
+        res = train_single_series(
+            featured_df=featured,
+            commodity_name="Turmeric",
+            mandi_name="Sangli",
+            horizon_days=7,
+            val_start="2026-01-01",
+            test_start="2026-03-01",
+            refit_on_val_before_test=False,
+            min_train_days=90,
+            output_dir=None,
+            target_mode="delta_kg",
+        )
+        self.assertEqual(res.target_mode, "delta_kg")
+        sangli_df = featured[(featured["commodity_name"] == "Turmeric") & (featured["mandi_name"] == "Sangli")]
+        x_all, _, meta_all = get_feature_target_frames(sangli_df, horizon_days=7, target_mode="delta_kg")
+        x_one = res.preprocessor.transform(x_all.iloc[[-10]])
+        anchor = float(meta_all.iloc[-10]["anchor_modal_kg"])
+        explanation = explain_forecast(
+            res.model,
+            x_one,
+            anchor_modal_kg=anchor,
+            top_k=len(FEATURE_COLUMNS),
+            target_mode="delta_kg",
+        )
+        pred_delta = float(res.model.predict(x_one)[0])
+        self.assertAlmostEqual(explanation.pred_modal_kg, anchor + pred_delta, places=4)
+        self.assertAlmostEqual(
+            sum(d.impact_kg for d in explanation.drivers),
+            explanation.pred_modal_kg - explanation.baseline_modal_kg,
+            places=4,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

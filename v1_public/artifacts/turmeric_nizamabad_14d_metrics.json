@@ -2,12 +2,15 @@
   "commodity_name": "Turmeric",
   "mandi_name": "Nizamabad",
   "horizon_days": 14,
+  "target_mode": "log_return",
+  "train_start": null,
   "val_start": "2024-09-20",
   "test_start": "2025-05-20",
   "purged_train_rows": 6,
   "purged_val_rows": 9,
   "refit_on_val_before_test": false,
   "best_params": {
+    "objective": "regression_l1",
     "n_estimators": 200,
     "learning_rate": 0.03,
     "max_depth": 4,
@@ -18,49 +21,49 @@
     "reg_alpha": 0.2,
     "reg_lambda": 1.0
   },
-  "cv_mean_mae_kg": 10.3213,
+  "cv_mean_mae_kg": 8.9863,
   "val_metrics": {
     "lightgbm": {
-      "mae_kg": 9.1595,
-      "rmse_kg": 11.6388,
-      "mape_pct": 7.7653,
-      "directional_acc": 0.6562,
+      "mae_kg": 9.6487,
+      "rmse_kg": 12.0604,
+      "mape_pct": 8.2819,
+      "directional_acc": 0.7188,
       "n_obs": 64
     },
     "persistence": {
-      "mae_kg": 10.1913,
-      "rmse_kg": 12.841,
-      "mape_pct": 8.7503,
+      "mae_kg": 10.1908,
+      "rmse_kg": 12.8403,
+      "mape_pct": 8.7498,
       "directional_acc": 0.0,
       "n_obs": 64
     },
     "seasonal_naive": {
-      "mae_kg": 14.7866,
-      "rmse_kg": 18.3696,
-      "mape_pct": 12.31,
+      "mae_kg": 14.7869,
+      "rmse_kg": 18.3695,
+      "mape_pct": 12.3103,
       "directional_acc": 0.5938,
       "n_obs": 64
     }
   },
   "test_metrics": {
     "lightgbm": {
-      "mae_kg": 7.3357,
-      "rmse_kg": 9.6819,
-      "mape_pct": 6.5905,
-      "directional_acc": 0.6351,
+      "mae_kg": 6.6483,
+      "rmse_kg": 8.6523,
+      "mape_pct": 6.0336,
+      "directional_acc": 0.6892,
       "n_obs": 74
     },
     "persistence": {
-      "mae_kg": 7.6054,
-      "rmse_kg": 9.7204,
-      "mape_pct": 6.8291,
+      "mae_kg": 7.6877,
+      "rmse_kg": 9.7789,
+      "mape_pct": 6.8951,
       "directional_acc": 0.0,
       "n_obs": 74
     },
     "seasonal_naive": {
-      "mae_kg": 23.7822,
-      "rmse_kg": 25.8687,
-      "mape_pct": 21.842,
+      "mae_kg": 23.8641,
+      "rmse_kg": 25.9086,
+      "mape_pct": 21.9046,
       "directional_acc": 0.4189,
       "n_obs": 74
     }

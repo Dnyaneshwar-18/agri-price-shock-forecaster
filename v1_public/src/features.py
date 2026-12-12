@@ -10,13 +10,12 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from v1_public.config import FORECAST_HORIZONS_DAYS
+from v1_public.config import CANONICAL_MANDIS, FORECAST_HORIZONS_DAYS
+
+TARGET_MODES: tuple[str, ...] = ("log_return", "delta_kg")
 
 FEATURE_COLUMNS: tuple[str, ...] = (
     "anchor_modal_kg",
-    "modal_lag_7d_settled",
-    "modal_lag_14d_settled",
-    "modal_lag_30d_settled",
     "ret_1d",
     "ret_7d",
     "ret_14d",
@@ -34,6 +33,10 @@ FEATURE_COLUMNS: tuple[str, ...] = (
     "vashi_anchor_lag_1d",
     "vashi_spread_kg",
     "vashi_spread_pct",
+    "peer_hub_ret_7d_lag_1d",
+    "peer_hub_ret_14d_lag_1d",
+    "peer_hub_arrival_surge_lag_1d",
+    "spread_vs_peer_hubs_pct_lag_1d",
     "market_open_flag",
     "days_since_last_open_lag_1d",
     "day_of_week",
@@ -47,9 +50,11 @@ FEATURE_COLUMNS: tuple[str, ...] = (
 TARGET_COLUMNS: tuple[str, ...] = (
     "target_modal_kg_7d",
     "target_log_ret_7d",
+    "target_delta_kg_7d",
     "target_date_7d",
     "target_modal_kg_14d",
     "target_log_ret_14d",
+    "target_delta_kg_14d",
     "target_date_14d",
 )
 
@@ -60,6 +65,27 @@ def implied_price_from_log_return(
 ) -> pd.Series | np.ndarray | float:
     """Convert predicted forward log-return back into INR/Kg modal price."""
     return anchor_modal_kg * np.exp(pred_log_ret)
+
+
+def implied_price_from_delta(
+    anchor_modal_kg: pd.Series | np.ndarray | float,
+    pred_delta_kg: pd.Series | np.ndarray | float,
+) -> pd.Series | np.ndarray | float:
+    """Convert predicted INR/Kg price change back into INR/Kg modal price."""
+    return anchor_modal_kg + pred_delta_kg
+
+
+def implied_price_from_target(
+    anchor_modal_kg: pd.Series | np.ndarray | float,
+    pred_target: pd.Series | np.ndarray | float,
+    target_mode: str = "log_return",
+) -> pd.Series | np.ndarray | float:
+    """Convert model prediction in either target space back into INR/Kg."""
+    if target_mode == "log_return":
+        return implied_price_from_log_return(anchor_modal_kg, pred_target)
+    if target_mode == "delta_kg":
+        return implied_price_from_delta(anchor_modal_kg, pred_target)
+    raise ValueError(f"Unsupported target_mode '{target_mode}'. Expected one of {TARGET_MODES}.")
 
 
 def _safe_log_ratio(numerator: pd.Series, denominator: pd.Series) -> pd.Series:
@@ -78,15 +104,15 @@ def _build_group_features(grp: pd.DataFrame, horizons: tuple[int, ...]) -> pd.Da
     # Causal settled series: shifted by 1 BEFORE ffill so day t only sees <= t - 1
     settled_prior = modal.shift(1).ffill()
     g["anchor_modal_kg"] = settled_prior
-    g["modal_lag_7d_settled"] = modal.ffill().shift(7)
-    g["modal_lag_14d_settled"] = modal.ffill().shift(14)
-    g["modal_lag_30d_settled"] = modal.ffill().shift(30)
+    lag_7d = modal.ffill().shift(7)
+    lag_14d = modal.ffill().shift(14)
+    lag_30d = modal.ffill().shift(30)
 
     # Causal log returns
     g["ret_1d"] = _safe_log_ratio(g["anchor_modal_kg"], modal.ffill().shift(2))
-    g["ret_7d"] = _safe_log_ratio(g["anchor_modal_kg"], g["modal_lag_7d_settled"])
-    g["ret_14d"] = _safe_log_ratio(g["anchor_modal_kg"], g["modal_lag_14d_settled"])
-    g["ret_30d"] = _safe_log_ratio(g["anchor_modal_kg"], g["modal_lag_30d_settled"])
+    g["ret_7d"] = _safe_log_ratio(g["anchor_modal_kg"], lag_7d)
+    g["ret_14d"] = _safe_log_ratio(g["anchor_modal_kg"], lag_14d)
+    g["ret_30d"] = _safe_log_ratio(g["anchor_modal_kg"], lag_30d)
 
     # Rolling stats over raw NaN-preserving modal prices shifted by 1 (avoids repeating closed days)
     shifted_modal = modal.shift(1)
@@ -151,6 +177,7 @@ def _build_group_features(grp: pd.DataFrame, horizons: tuple[int, ...]) -> pd.Da
         target_modal = modal.shift(-h)
         g[f"target_modal_kg_{h}d"] = target_modal
         g[f"target_log_ret_{h}d"] = _safe_log_ratio(target_modal, g["anchor_modal_kg"])
+        g[f"target_delta_kg_{h}d"] = target_modal - g["anchor_modal_kg"]
         g[f"target_date_{h}d"] = g["trade_date"] + pd.Timedelta(days=h)
 
     return g
@@ -195,6 +222,39 @@ def build_features(
         np.nan,
     )
 
+    # Causal leave-one-out producing-hub peer signals (same commodity, <= t - 1)
+    producing_hubs = {
+        name for name, spec in CANONICAL_MANDIS.items() if spec.role == "producing_hub"
+    }
+    is_prod = out["mandi_name"].isin(producing_hubs)
+    grp_keys = [out["commodity_name"], out["trade_date"]]
+
+    for src_col, peer_col in (
+        ("ret_7d", "peer_hub_ret_7d_lag_1d"),
+        ("ret_14d", "peer_hub_ret_14d_lag_1d"),
+        ("arrival_surge_ratio", "peer_hub_arrival_surge_lag_1d"),
+        ("anchor_modal_kg", "_peer_hub_anchor_mean_kg"),
+    ):
+        valid_prod = is_prod & out[src_col].notna()
+        self_val = np.where(valid_prod, out[src_col].astype("float64"), 0.0)
+        self_cnt = valid_prod.astype("int64")
+        total_val = pd.Series(self_val, index=out.index).groupby(grp_keys).transform("sum").to_numpy()
+        total_cnt = pd.Series(self_cnt, index=out.index).groupby(grp_keys).transform("sum").to_numpy()
+        peer_sum = total_val - self_val
+        peer_cnt = total_cnt - self_cnt
+        out[peer_col] = np.where(
+            peer_cnt > 0,
+            peer_sum / np.where(peer_cnt > 0, peer_cnt, 1),
+            np.nan,
+        )
+
+    out["spread_vs_peer_hubs_pct_lag_1d"] = np.where(
+        out["_peer_hub_anchor_mean_kg"] > 0,
+        (out["anchor_modal_kg"] - out["_peer_hub_anchor_mean_kg"]) / out["_peer_hub_anchor_mean_kg"],
+        np.nan,
+    )
+    out = out.drop(columns=["_peer_hub_anchor_mean_kg"])
+
     return out.sort_values(["commodity_name", "mandi_name", "trade_date"]).reset_index(drop=True)
 
 
@@ -202,13 +262,21 @@ def get_feature_target_frames(
     featured_df: pd.DataFrame,
     horizon_days: int = 7,
     require_open_origin: bool = True,
+    target_mode: str = "log_return",
 ) -> tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
     """Extract clean (X, y, meta_df) with targets strictly excluded from X.
 
     Filters out rows where the target trading day (t + H) was closed (target NaN)
     or where the causal anchor is unavailable.
     """
-    target_col = f"target_log_ret_{horizon_days}d"
+    if target_mode not in TARGET_MODES:
+        raise ValueError(f"Unsupported target_mode '{target_mode}'. Expected one of {TARGET_MODES}.")
+
+    target_col = (
+        f"target_log_ret_{horizon_days}d"
+        if target_mode == "log_return"
+        else f"target_delta_kg_{horizon_days}d"
+    )
     target_modal_col = f"target_modal_kg_{horizon_days}d"
     if target_col not in featured_df.columns:
         raise ValueError(f"Target column '{target_col}' not found in featured DataFrame.")
@@ -230,6 +298,8 @@ def get_feature_target_frames(
         "mandi_name",
         "anchor_modal_kg",
         target_modal_col,
+        f"target_log_ret_{horizon_days}d",
+        f"target_delta_kg_{horizon_days}d",
         f"target_date_{horizon_days}d",
     ]
     meta_df = valid[[c for c in meta_cols if c in valid.columns]].copy()

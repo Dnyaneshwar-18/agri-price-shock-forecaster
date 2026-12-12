@@ -514,6 +514,42 @@ class TestPipelineCLI(unittest.TestCase):
             fetch_from_ceda_api(api_key="test_key", save_csv_path=None, pace_sec=0.0)
         self.assertEqual(len(called_429), 1)
 
+    def test_mixed_schema_csv_files_concatenate_without_duplicate_columns(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            raw_dir = Path(tmpdir)
+            # CEDA-style CSV headers
+            pd.DataFrame(
+                [
+                    {
+                        "trade_date": "2026-04-01",
+                        "commodity": "Turmeric",
+                        "market": "Sangli",
+                        "min_price": 13000,
+                        "modal_price": 14000,
+                        "max_price": 15000,
+                        "arrival_tonnes": 42.0,
+                    }
+                ]
+            ).to_csv(raw_dir / "ceda_part.csv", index=False)
+            # HuggingFace-style CSV headers (different casing/names, no arrival_tonnes)
+            pd.DataFrame(
+                [
+                    {
+                        "Arrival_Date": "2026-04-02",
+                        "Market": "Sangli APMC",
+                        "Commodity": "Turmeric",
+                        "Min_Price": 13100,
+                        "Max_Price": 15100,
+                        "Modal_Price": 14100,
+                    }
+                ]
+            ).to_csv(raw_dir / "hf_part.csv", index=False)
+
+            res = ingest_agmarknet(mode="csv", csv_dir=raw_dir)
+            self.assertEqual(len(res.clean_df), 2)
+            self.assertAlmostEqual(float(res.clean_df.iloc[0]["arrival_tonnes"]), 42.0)
+            self.assertTrue(pd.isna(res.clean_df.iloc[1]["arrival_tonnes"]))
+
 
 if __name__ == "__main__":
     unittest.main()

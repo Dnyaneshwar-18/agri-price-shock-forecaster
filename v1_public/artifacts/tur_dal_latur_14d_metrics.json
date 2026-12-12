@@ -2,12 +2,15 @@
   "commodity_name": "Tur Dal",
   "mandi_name": "Latur",
   "horizon_days": 14,
-  "val_start": "2024-03-18",
-  "test_start": "2025-01-11",
-  "purged_train_rows": 1,
-  "purged_val_rows": 8,
+  "target_mode": "log_return",
+  "train_start": null,
+  "val_start": "2024-04-24",
+  "test_start": "2025-01-16",
+  "purged_train_rows": 0,
+  "purged_val_rows": 9,
   "refit_on_val_before_test": false,
   "best_params": {
+    "objective": "regression",
     "n_estimators": 120,
     "learning_rate": 0.05,
     "max_depth": 3,
@@ -18,50 +21,50 @@
     "reg_alpha": 0.1,
     "reg_lambda": 1.0
   },
-  "cv_mean_mae_kg": 4.2321,
+  "cv_mean_mae_kg": 4.4293,
   "val_metrics": {
     "lightgbm": {
-      "mae_kg": 6.3234,
-      "rmse_kg": 9.8103,
-      "mape_pct": 6.5764,
-      "directional_acc": 0.6024,
-      "n_obs": 90
+      "mae_kg": 5.7701,
+      "rmse_kg": 9.4808,
+      "mape_pct": 5.9086,
+      "directional_acc": 0.6585,
+      "n_obs": 89
     },
     "persistence": {
-      "mae_kg": 6.2588,
-      "rmse_kg": 10.6793,
-      "mape_pct": 6.5363,
+      "mae_kg": 6.1756,
+      "rmse_kg": 10.6318,
+      "mape_pct": 6.4346,
       "directional_acc": 0.0,
-      "n_obs": 90
+      "n_obs": 89
     },
     "seasonal_naive": {
-      "mae_kg": 12.9454,
-      "rmse_kg": 14.9093,
-      "mape_pct": 12.973,
-      "directional_acc": 0.5181,
-      "n_obs": 90
+      "mae_kg": 12.7839,
+      "rmse_kg": 14.7079,
+      "mape_pct": 12.9378,
+      "directional_acc": 0.5244,
+      "n_obs": 89
     }
   },
   "test_metrics": {
     "lightgbm": {
-      "mae_kg": 3.6091,
-      "rmse_kg": 4.5604,
-      "mape_pct": 5.2414,
-      "directional_acc": 0.5233,
+      "mae_kg": 3.2892,
+      "rmse_kg": 4.0121,
+      "mape_pct": 4.8015,
+      "directional_acc": 0.4368,
       "n_obs": 99
     },
     "persistence": {
-      "mae_kg": 1.6515,
-      "rmse_kg": 2.298,
-      "mape_pct": 2.4288,
+      "mae_kg": 1.6135,
+      "rmse_kg": 2.2175,
+      "mape_pct": 2.3555,
       "directional_acc": 0.0,
       "n_obs": 99
     },
     "seasonal_naive": {
-      "mae_kg": 37.3779,
-      "rmse_kg": 39.3793,
-      "mape_pct": 55.545,
-      "directional_acc": 0.5,
+      "mae_kg": 37.3428,
+      "rmse_kg": 39.316,
+      "mape_pct": 55.419,
+      "directional_acc": 0.4828,
       "n_obs": 99
     }
   }

@@ -246,14 +246,6 @@ def _standardize_columns(df: pd.DataFrame) -> pd.DataFrame:
                 break
 
     standardized = df.rename(columns=rename_map).copy()
-    required = {"trade_date", "commodity_raw", "mandi_raw", "min_price", "modal_price", "max_price"}
-    missing = required - set(standardized.columns)
-    if missing:
-        raise ValueError(f"Missing expected Agmarknet columns after header mapping: {sorted(missing)}")
-
-    if "arrival_tonnes" not in standardized.columns:
-        standardized["arrival_tonnes"] = np.nan
-
     keep_cols = [
         "trade_date",
         "commodity_raw",
@@ -263,7 +255,27 @@ def _standardize_columns(df: pd.DataFrame) -> pd.DataFrame:
         "max_price",
         "arrival_tonnes",
     ]
-    return standardized[keep_cols]
+
+    # Coalesce duplicate canonical columns safely when a file/concat contains multiple aliases
+    result_cols: dict[str, pd.Series] = {}
+    for col in keep_cols:
+        matches = standardized.loc[:, standardized.columns == col]
+        if matches.shape[1] == 0:
+            continue
+        if matches.shape[1] == 1:
+            result_cols[col] = matches.iloc[:, 0]
+        else:
+            result_cols[col] = matches.bfill(axis=1).iloc[:, 0]
+
+    required = {"trade_date", "commodity_raw", "mandi_raw", "min_price", "modal_price", "max_price"}
+    missing = required - set(result_cols.keys())
+    if missing:
+        raise ValueError(f"Missing expected Agmarknet columns after header mapping: {sorted(missing)}")
+
+    if "arrival_tonnes" not in result_cols:
+        result_cols["arrival_tonnes"] = pd.Series(np.nan, index=standardized.index)
+
+    return pd.DataFrame(result_cols, index=standardized.index)[keep_cols]
 
 
 def fetch_from_data_gov_api(
@@ -710,10 +722,11 @@ def load_local_agmarknet_files(csv_dir: Path | str | None = None) -> pd.DataFram
     for path in sorted(folder.iterdir()):
         if not path.is_file() or path.suffix.lower() not in {".csv", ".xls", ".xlsx"}:
             continue
-        df = _read_agmarknet_table_file(path)
-        df["source_mode"] = "agmarknet_csv"
-        df["_source_file"] = path.name
-        frames.append(df)
+        raw_file_df = _read_agmarknet_table_file(path)
+        std_df = _standardize_columns(raw_file_df)
+        std_df["source_mode"] = "agmarknet_csv"
+        std_df["_source_file"] = path.name
+        frames.append(std_df)
 
     if not frames:
         return pd.DataFrame()
@@ -1134,6 +1147,80 @@ def write_to_postgres(result: IngestionResult) -> tuple[int, int]:
 
     logger.info("PostgreSQL write complete: upserted %d clean rows, logged %d quarantine rows.", clean_count, quarantine_count)
     return clean_count, quarantine_count
+
+
+def refresh_incremental_ceda_data(
+    processed_dir: Path | str = PROCESSED_DATA_DIR,
+    raw_dir: Path | str = RAW_DATA_DIR,
+    lookback_days: int = 7,
+) -> dict[str, object]:
+    """Pull recent daily CEDA records without overwriting historical CSVs, then rebuild features."""
+    from v1_public.config import FORECAST_HORIZONS_DAYS
+    from v1_public.src.calendar_align import align_daily_calendar
+    from v1_public.src.features import build_features
+
+    _load_project_env()
+    proc_path = Path(processed_dir)
+    raw_path = Path(raw_dir)
+    proc_path.mkdir(parents=True, exist_ok=True)
+    raw_path.mkdir(parents=True, exist_ok=True)
+
+    clean_file = proc_path / "public_clean.parquet"
+    if clean_file.exists():
+        existing_clean = pd.read_parquet(clean_file)
+        existing_clean["trade_date"] = pd.to_datetime(existing_clean["trade_date"]).dt.normalize()
+    else:
+        local_res = normalize_and_clean_agmarknet(load_local_agmarknet_files(csv_dir=raw_path))
+        existing_clean = local_res.clean_df
+
+    today_ts = pd.Timestamp.today().normalize()
+    if not existing_clean.empty:
+        prev_max = pd.to_datetime(existing_clean["trade_date"]).max().normalize()
+        pull_start = (prev_max - pd.Timedelta(days=max(1, int(lookback_days)))).strftime("%Y-%m-%d")
+    else:
+        prev_max = None
+        pull_start = (today_ts - pd.Timedelta(days=30)).strftime("%Y-%m-%d")
+    pull_end = today_ts.strftime("%Y-%m-%d")
+
+    inc_raw = fetch_from_ceda_api(start_date=pull_start, end_date=pull_end, save_csv_path=None)
+    if inc_raw.empty:
+        return {
+            "updated": False,
+            "fetched_clean_rows": 0,
+            "total_clean_rows": len(existing_clean),
+            "max_date": str(prev_max.date()) if prev_max is not None else None,
+        }
+
+    inc_csv_path = raw_path / "ceda_agmarknet_incremental.csv"
+    if inc_csv_path.exists():
+        prior_inc = pd.read_csv(inc_csv_path)
+        combined_inc = pd.concat([prior_inc, inc_raw.drop(columns=["source_mode"], errors="ignore")], ignore_index=True)
+    else:
+        combined_inc = inc_raw.drop(columns=["source_mode"], errors="ignore")
+    combined_inc = combined_inc.drop_duplicates(subset=["trade_date", "commodity", "market"], keep="last")
+    combined_inc.to_csv(inc_csv_path, index=False)
+
+    inc_clean = normalize_and_clean_agmarknet(inc_raw, price_unit="quintal").clean_df
+    parts = [df for df in (existing_clean, inc_clean) if not df.empty]
+    merged_clean = (
+        pd.concat(parts, ignore_index=True)
+        .drop_duplicates(subset=["trade_date", "commodity_name", "mandi_name"], keep="last")
+        .sort_values(["commodity_name", "mandi_name", "trade_date"])
+        .reset_index(drop=True)
+    )
+    merged_clean.to_parquet(clean_file, index=False)
+
+    aligned_df = align_daily_calendar(merged_clean)
+    featured_df = build_features(aligned_df, horizons=FORECAST_HORIZONS_DAYS)
+    featured_df.to_parquet(proc_path / "public_featured.parquet", index=False)
+
+    new_max = pd.to_datetime(merged_clean["trade_date"]).max().normalize()
+    return {
+        "updated": True,
+        "fetched_clean_rows": len(inc_clean),
+        "total_clean_rows": len(merged_clean),
+        "max_date": str(new_max.date()),
+    }
 
 
 def _build_cli_parser() -> argparse.ArgumentParser:

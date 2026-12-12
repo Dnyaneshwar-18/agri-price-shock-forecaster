@@ -133,6 +133,83 @@ class TestNoLeakage(unittest.TestCase):
         pd.testing.assert_frame_equal(slid.val_df, splits.val_df)
         pd.testing.assert_frame_equal(slid.test_df, splits.test_df)
 
+        # Cross-mandi leave-one-out peer-hub anti-leakage check
+    def test_cross_mandi_peer_hub_perturbation_cannot_leak_across_cutoff(self) -> None:
+        dates = pd.date_range("2025-09-01", periods=160, freq="D")
+        rows: list[dict] = []
+        for dt in dates:
+            if dt.day_of_week == 6:
+                continue
+            step = (dt - dates[0]).days
+            hub_specs = (
+                ("Turmeric", "Sangli", 135.0 + 0.15 * step, 85.0 + (step % 7) * 4.0),
+                ("Turmeric", "Nizamabad", 128.0 + 0.25 * step, 110.0 + (step % 5) * 6.0),
+                ("Turmeric", "Vashi APMC", 155.0 + 0.18 * step, 45.0 + (step % 6) * 2.0),
+            )
+            for commodity, mandi, modal, arrival in hub_specs:
+                rows.append(
+                    {
+                        "trade_date": dt,
+                        "commodity_name": commodity,
+                        "mandi_name": mandi,
+                        "min_price_kg": modal - 4.0,
+                        "modal_price_kg": modal,
+                        "max_price_kg": modal + 4.0,
+                        "arrival_tonnes": arrival,
+                        "market_open_flag": 1,
+                        "source_mode": "ceda_api",
+                    }
+                )
+        base_clean = pd.DataFrame(rows)
+        cutoff = pd.Timestamp("2025-12-20")
+
+        perturbed_clean = base_clean.copy()
+        nizam_future = (perturbed_clean["mandi_name"] == "Nizamabad") & (
+            perturbed_clean["trade_date"] >= cutoff
+        )
+        for col in ("min_price_kg", "modal_price_kg", "max_price_kg", "arrival_tonnes"):
+            perturbed_clean.loc[nizam_future, col] *= 10.0
+
+        feat_base = build_features(align_daily_calendar(base_clean), horizons=(7, 14))
+        feat_pert = build_features(align_daily_calendar(perturbed_clean), horizons=(7, 14))
+
+        peer_cols = (
+            "peer_hub_ret_7d_lag_1d",
+            "peer_hub_ret_14d_lag_1d",
+            "peer_hub_arrival_surge_lag_1d",
+            "spread_vs_peer_hubs_pct_lag_1d",
+        )
+        at_cut = feat_base[feat_base["trade_date"] == cutoff].set_index("mandi_name")
+        for mandi in ("Sangli", "Vashi APMC"):
+            for col in peer_cols:
+                self.assertTrue(pd.notna(at_cut.loc[mandi, col]), f"Missing {col} for {mandi}")
+
+        # Leave-one-out check: Sangli's peer ret_7d equals Nizamabad's own ret_7d (not diluted by Sangli)
+        self.assertAlmostEqual(
+            float(at_cut.loc["Sangli", "peer_hub_ret_7d_lag_1d"]),
+            float(at_cut.loc["Nizamabad", "ret_7d"]),
+            places=8,
+        )
+        # Vashi APMC (terminal_benchmark) averages both producing hubs Sangli & Nizamabad
+        expected_vashi_peer_ret7 = 0.5 * (
+            float(at_cut.loc["Sangli", "ret_7d"]) + float(at_cut.loc["Nizamabad", "ret_7d"])
+        )
+        self.assertAlmostEqual(
+            float(at_cut.loc["Vashi APMC", "peer_hub_ret_7d_lag_1d"]),
+            expected_vashi_peer_ret7,
+            places=8,
+        )
+
+        # Future 10x perturbation on Nizamabad >= cutoff must leave Sangli & Vashi features <= cutoff identical
+        cols = list(FEATURE_COLUMNS)
+        mask_target = (feat_base["trade_date"] <= cutoff) & (
+            feat_base["mandi_name"].isin(["Sangli", "Vashi APMC"])
+        )
+        pd.testing.assert_frame_equal(
+            feat_base.loc[mask_target, cols].reset_index(drop=True),
+            feat_pert.loc[mask_target, cols].reset_index(drop=True),
+        )
+
     def test_fold_preprocessor_fits_only_on_train_fold(self) -> None:
         x_train = pd.DataFrame({"a": [1.0, 2.0, 3.0, None], "b": [10.0, 20.0, 30.0, 40.0]})
         x_val = pd.DataFrame({"a": [10000.0, None], "b": [50000.0, None]})

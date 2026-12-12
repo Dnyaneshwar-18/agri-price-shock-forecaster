@@ -1,0 +1,13 @@
+# Runtime dependencies for Streamlit Community Cloud deployment (Main file: v1_public/app.py)
+streamlit>=1.38.0
+pandas>=2.2.0
+numpy>=1.26.0
+pyarrow>=17.0.0
+lightgbm>=4.5.0
+scikit-learn>=1.5.0
+shap>=0.46.0
+plotly>=5.24.0
+requests>=2.32.0
+joblib>=1.4.0
+python-dotenv>=1.0.1
+openpyxl>=3.1.5

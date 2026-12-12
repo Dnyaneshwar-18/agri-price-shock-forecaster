@@ -2,66 +2,69 @@
   "commodity_name": "Turmeric",
   "mandi_name": "Nizamabad",
   "horizon_days": 7,
+  "target_mode": "log_return",
+  "train_start": null,
   "val_start": "2024-09-20",
   "test_start": "2025-05-22",
   "purged_train_rows": 2,
   "purged_val_rows": 4,
   "refit_on_val_before_test": false,
   "best_params": {
-    "n_estimators": 160,
-    "learning_rate": 0.04,
-    "max_depth": 4,
-    "num_leaves": 15,
-    "min_child_samples": 25,
-    "subsample": 0.85,
-    "colsample_bytree": 0.75,
-    "reg_alpha": 0.5,
-    "reg_lambda": 2.0
+    "objective": "regression_l1",
+    "n_estimators": 120,
+    "learning_rate": 0.05,
+    "max_depth": 3,
+    "num_leaves": 7,
+    "min_child_samples": 15,
+    "subsample": 0.8,
+    "colsample_bytree": 0.8,
+    "reg_alpha": 0.1,
+    "reg_lambda": 1.0
   },
-  "cv_mean_mae_kg": 8.1629,
+  "cv_mean_mae_kg": 7.026,
   "val_metrics": {
     "lightgbm": {
-      "mae_kg": 6.9656,
-      "rmse_kg": 9.3913,
-      "mape_pct": 5.9446,
-      "directional_acc": 0.7313,
+      "mae_kg": 7.3035,
+      "rmse_kg": 9.4141,
+      "mape_pct": 6.3649,
+      "directional_acc": 0.597,
       "n_obs": 67
     },
     "persistence": {
-      "mae_kg": 7.8184,
-      "rmse_kg": 9.8827,
-      "mape_pct": 6.7089,
+      "mae_kg": 7.8191,
+      "rmse_kg": 9.8832,
+      "mape_pct": 6.7095,
       "directional_acc": 0.0,
       "n_obs": 67
     },
     "seasonal_naive": {
-      "mae_kg": 15.3119,
-      "rmse_kg": 18.7734,
-      "mape_pct": 12.6498,
+      "mae_kg": 15.3124,
+      "rmse_kg": 18.7736,
+      "mape_pct": 12.6502,
       "directional_acc": 0.6866,
       "n_obs": 67
     }
   },
   "test_metrics": {
     "lightgbm": {
-      "mae_kg": 7.1854,
-      "rmse_kg": 10.131,
-      "mape_pct": 6.4861,
-      "directional_acc": 0.6197,
+      "mae_kg": 8.3129,
+      "rmse_kg": 10.9308,
+      "mape_pct": 7.8682,
+      "directional_acc": 0.4857,
       "n_obs": 71
     },
     "persistence": {
-      "mae_kg": 6.8218,
-      "rmse_kg": 9.8181,
-      "mape_pct": 6.2409,
+      "mae_kg": 6.839,
+      "rmse_kg": 9.8372,
+      "mape_pct": 6.2534,
       "directional_acc": 0.0,
       "n_obs": 71
     },
     "seasonal_naive": {
-      "mae_kg": 25.1925,
-      "rmse_kg": 26.9779,
-      "mape_pct": 23.2701,
-      "directional_acc": 0.4366,
+      "mae_kg": 25.2101,
+      "rmse_kg": 26.993,
+      "mape_pct": 23.2819,
+      "directional_acc": 0.4429,
       "n_obs": 71
     }
   }

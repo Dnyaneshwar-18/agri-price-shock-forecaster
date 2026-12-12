@@ -1,15 +1,15 @@
-commodity,mandi,horizon_days,val_start,test_start,refit_on_val_before_test,val_lgbm_mae_kg,val_persistence_mae_kg,val_seasonal_naive_mae_kg,test_lgbm_mae_kg,test_persistence_mae_kg,test_seasonal_naive_mae_kg
-Turmeric,Sangli,7,2023-05-29,2024-07-01,False,25.8111,25.7679,70.6371,12.3838,10.5574,39.4016
-Turmeric,Sangli,14,2023-05-29,2025-01-13,False,32.3413,23.0777,65.5585,17.0298,15.655,43.2678
-Turmeric,Nizamabad,7,2024-09-20,2025-05-22,False,6.9656,7.8184,15.3119,7.1854,6.8218,25.1925
-Turmeric,Nizamabad,14,2024-09-20,2025-05-20,False,9.1595,10.1913,14.7866,7.3357,7.6054,23.7822
-Turmeric,Erode,7,2023-02-07,2024-01-30,False,3.6772,3.0462,29.6466,7.6149,7.2703,79.1571
-Turmeric,Erode,14,2022-12-29,2023-12-14,False,4.8704,3.9271,23.9416,12.3653,9.1103,77.5357
-Turmeric,Vashi APMC,7,2024-03-26,2025-02-07,False,9.0591,3.4052,51.4224,9.8181,4.2373,27.9661
-Turmeric,Vashi APMC,14,2024-03-02,2025-02-01,False,8.2474,5.6757,41.2162,10.2257,6.2393,26.9444
-Tur Dal,Kalaburagi,7,2023-11-22,2024-07-06,False,3.2807,2.9796,24.2038,3.8217,3.1304,14.051
-Tur Dal,Kalaburagi,14,2023-11-21,2024-06-28,False,5.8273,3.9223,24.1495,6.2501,4.0716,14.2519
-Tur Dal,Latur,7,2024-05-11,2025-01-16,False,4.8641,5.3046,12.8586,2.315,1.7688,37.0376
-Tur Dal,Latur,14,2024-03-18,2025-01-11,False,6.3234,6.2588,12.9454,3.6091,1.6515,37.3779
-Tur Dal,Vashi APMC,7,2024-03-11,2025-02-20,False,2.8032,1.3926,20.943,3.0949,1.7662,37.0779
-Tur Dal,Vashi APMC,14,2024-02-16,2025-02-04,False,3.7342,2.0035,22.809,5.0523,3.3113,36.6623
+commodity,mandi,horizon_days,target_mode,train_start,val_start,test_start,refit_on_val_before_test,val_lgbm_mae_kg,val_persistence_mae_kg,val_seasonal_naive_mae_kg,test_lgbm_mae_kg,test_persistence_mae_kg,test_seasonal_naive_mae_kg
+Turmeric,Sangli,7,log_return,earliest,2023-05-29,2024-07-01,False,25.5896,25.7679,70.6371,11.988,10.5574,39.4016
+Turmeric,Sangli,14,log_return,earliest,2023-05-29,2025-01-13,False,27.0326,23.0777,65.5585,11.6158,15.655,43.2678
+Turmeric,Nizamabad,7,log_return,earliest,2024-09-20,2025-05-22,False,7.3035,7.8191,15.3124,8.3129,6.839,25.2101
+Turmeric,Nizamabad,14,log_return,earliest,2024-09-20,2025-05-20,False,9.6487,10.1908,14.7869,6.6483,7.6877,23.8641
+Turmeric,Erode,7,log_return,earliest,2023-02-07,2024-01-30,False,3.1969,3.0451,29.6466,7.2071,7.2713,79.1549
+Turmeric,Erode,14,log_return,earliest,2022-12-29,2023-12-14,False,4.0668,3.9272,23.9407,9.9083,9.1104,77.5336
+Turmeric,Vashi APMC,7,log_return,earliest,2024-03-26,2025-02-07,False,3.8925,3.4052,51.4224,4.731,4.2373,27.9661
+Turmeric,Vashi APMC,14,log_return,earliest,2024-03-05,2025-02-04,False,7.1489,5.6757,41.1261,8.8,5.9322,27.2669
+Tur Dal,Kalaburagi,7,log_return,earliest,2023-11-22,2024-07-06,False,2.9461,2.9796,24.2038,2.9608,3.1304,14.051
+Tur Dal,Kalaburagi,14,log_return,earliest,2023-11-21,2024-06-28,False,4.8492,3.9223,24.1495,4.8632,4.0716,14.2519
+Tur Dal,Latur,7,log_return,earliest,2024-05-11,2025-01-16,False,4.7521,5.2075,12.7246,2.0672,1.6869,36.916
+Tur Dal,Latur,14,log_return,earliest,2024-04-24,2025-01-16,False,5.7701,6.1756,12.7839,3.2892,1.6135,37.3428
+Tur Dal,Vashi APMC,7,log_return,earliest,2024-03-12,2025-02-21,False,0.8409,0.7919,21.349,1.802,1.7662,37.7987
+Tur Dal,Vashi APMC,14,log_return,earliest,2024-02-21,2025-02-13,False,2.7446,1.7862,22.9517,3.7224,3.2895,37.6908

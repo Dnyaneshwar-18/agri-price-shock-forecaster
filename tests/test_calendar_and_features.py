@@ -12,6 +12,7 @@ from v1_public.src.features import (
     FEATURE_COLUMNS,
     build_features,
     get_feature_target_frames,
+    implied_price_from_delta,
     implied_price_from_log_return,
 )
 
@@ -92,11 +93,19 @@ class TestCalendarAndFeatures(unittest.TestCase):
         self.assertTrue(pd.isna(sangli.loc[sunday, "target_modal_kg_7d"]))
         self.assertTrue(pd.isna(sangli.loc[sunday, "target_log_ret_7d"]))
 
-        # Round-trip implied price helper
+        # Round-trip implied price helpers (log_return and delta_kg)
         x_df, y_series, meta_df = get_feature_target_frames(featured, horizon_days=7)
         self.assertEqual(list(x_df.columns), list(FEATURE_COLUMNS))
         reconstructed = implied_price_from_log_return(meta_df["anchor_modal_kg"], y_series)
         np.testing.assert_allclose(reconstructed.to_numpy(), meta_df["target_modal_kg_7d"].to_numpy())
+
+        _, y_delta, meta_delta = get_feature_target_frames(
+            featured, horizon_days=7, target_mode="delta_kg"
+        )
+        reconstructed_delta = implied_price_from_delta(meta_delta["anchor_modal_kg"], y_delta)
+        np.testing.assert_allclose(
+            reconstructed_delta.to_numpy(), meta_delta["target_modal_kg_7d"].to_numpy()
+        )
 
     def test_seasonal_arrival_ratio_reflects_supply_surge_and_deficit(self) -> None:
         dates = pd.date_range("2024-01-01", periods=780, freq="D")

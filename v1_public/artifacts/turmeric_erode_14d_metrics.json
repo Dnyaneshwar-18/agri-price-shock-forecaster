@@ -2,12 +2,15 @@
   "commodity_name": "Turmeric",
   "mandi_name": "Erode",
   "horizon_days": 14,
+  "target_mode": "log_return",
+  "train_start": null,
   "val_start": "2022-12-29",
   "test_start": "2023-12-14",
   "purged_train_rows": 8,
   "purged_val_rows": 9,
   "refit_on_val_before_test": false,
   "best_params": {
+    "objective": "regression_l1",
     "n_estimators": 120,
     "learning_rate": 0.05,
     "max_depth": 3,
@@ -18,49 +21,49 @@
     "reg_alpha": 0.1,
     "reg_lambda": 1.0
   },
-  "cv_mean_mae_kg": 2.7616,
+  "cv_mean_mae_kg": 2.3567,
   "val_metrics": {
     "lightgbm": {
-      "mae_kg": 4.8704,
-      "rmse_kg": 7.5259,
-      "mape_pct": 6.3377,
-      "directional_acc": 0.569,
+      "mae_kg": 4.0668,
+      "rmse_kg": 6.9512,
+      "mape_pct": 5.1416,
+      "directional_acc": 0.6034,
       "n_obs": 58
     },
     "persistence": {
-      "mae_kg": 3.9271,
-      "rmse_kg": 6.827,
+      "mae_kg": 3.9272,
+      "rmse_kg": 6.8266,
       "mape_pct": 4.7753,
       "directional_acc": 0.0,
       "n_obs": 58
     },
     "seasonal_naive": {
-      "mae_kg": 23.9416,
-      "rmse_kg": 28.6495,
-      "mape_pct": 26.9939,
+      "mae_kg": 23.9407,
+      "rmse_kg": 28.6491,
+      "mape_pct": 26.9924,
       "directional_acc": 0.4828,
       "n_obs": 58
     }
   },
   "test_metrics": {
     "lightgbm": {
-      "mae_kg": 12.3653,
-      "rmse_kg": 15.2705,
-      "mape_pct": 8.7353,
-      "directional_acc": 0.4627,
+      "mae_kg": 9.9083,
+      "rmse_kg": 13.5505,
+      "mape_pct": 7.0116,
+      "directional_acc": 0.5821,
       "n_obs": 67
     },
     "persistence": {
-      "mae_kg": 9.1103,
-      "rmse_kg": 12.4197,
-      "mape_pct": 6.5631,
+      "mae_kg": 9.1104,
+      "rmse_kg": 12.42,
+      "mape_pct": 6.5632,
       "directional_acc": 0.0,
       "n_obs": 67
     },
     "seasonal_naive": {
-      "mae_kg": 77.5357,
-      "rmse_kg": 79.1646,
-      "mape_pct": 55.4253,
+      "mae_kg": 77.5336,
+      "rmse_kg": 79.1624,
+      "mape_pct": 55.424,
       "directional_acc": 0.403,
       "n_obs": 67
     }
